@@ -79,7 +79,7 @@ function initializeDatabase() {
       if (err) console.error('创建 activity_registrations 表失败:', err.message);
     });
     
-    db.run('ALTER TABLE activity_registrations ADD COLUMN checkin_code TEXT UNIQUE', (err) => {
+    db.run('ALTER TABLE activity_registrations ADD COLUMN checkin_code TEXT', (err) => {
       if (err && !err.message.includes('duplicate column name')) {
         console.error('添加 checkin_code 字段失败:', err.message);
       }

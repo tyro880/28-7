@@ -12,11 +12,16 @@ function Login({ onLogin }) {
     setMessage('')
 
     try {
+      const controller = new AbortController()
+      const timeoutId = setTimeout(() => controller.abort(), 10000)
+
       const response = await fetch('/api/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username, password })
+        body: JSON.stringify({ username, password }),
+        signal: controller.signal
       })
+      clearTimeout(timeoutId)
       const data = await response.json()
 
       if (data.success) {
@@ -25,7 +30,11 @@ function Login({ onLogin }) {
         setMessage(data.message)
       }
     } catch (err) {
-      setMessage('登录失败，请检查服务器是否启动')
+      if (err.name === 'AbortError') {
+        setMessage('请求超时，请检查服务器是否启动')
+      } else {
+        setMessage('登录失败，请检查网络连接')
+      }
     } finally {
       setLoading(false)
     }
