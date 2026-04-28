@@ -67,6 +67,9 @@ function initializeDatabase() {
         activity_id INTEGER NOT NULL,
         student_id INTEGER NOT NULL,
         student_name TEXT NOT NULL,
+        checkin_code TEXT UNIQUE,
+        is_checked_in INTEGER DEFAULT 0,
+        checked_in_at DATETIME,
         registered_at DATETIME DEFAULT CURRENT_TIMESTAMP,
         FOREIGN KEY (activity_id) REFERENCES activities(id),
         FOREIGN KEY (student_id) REFERENCES users(id),
@@ -74,6 +77,22 @@ function initializeDatabase() {
       )
     `, (err) => {
       if (err) console.error('创建 activity_registrations 表失败:', err.message);
+    });
+    
+    db.run('ALTER TABLE activity_registrations ADD COLUMN checkin_code TEXT UNIQUE', (err) => {
+      if (err && !err.message.includes('duplicate column name')) {
+        console.error('添加 checkin_code 字段失败:', err.message);
+      }
+    });
+    db.run('ALTER TABLE activity_registrations ADD COLUMN is_checked_in INTEGER DEFAULT 0', (err) => {
+      if (err && !err.message.includes('duplicate column name')) {
+        console.error('添加 is_checked_in 字段失败:', err.message);
+      }
+    });
+    db.run('ALTER TABLE activity_registrations ADD COLUMN checked_in_at DATETIME', (err) => {
+      if (err && !err.message.includes('duplicate column name')) {
+        console.error('添加 checked_in_at 字段失败:', err.message);
+      }
     });
 
     db.run(`
@@ -89,10 +108,29 @@ function initializeDatabase() {
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
         updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
         admin_remark TEXT,
+        rating INTEGER,
+        comment TEXT,
+        rated_at DATETIME,
         FOREIGN KEY (reporter_id) REFERENCES users(id)
       )
     `, (err) => {
       if (err) console.error('创建 repairs 表失败:', err.message);
+    });
+    
+    db.run('ALTER TABLE repairs ADD COLUMN rating INTEGER', (err) => {
+      if (err && !err.message.includes('duplicate column name')) {
+        console.error('添加 rating 字段失败:', err.message);
+      }
+    });
+    db.run('ALTER TABLE repairs ADD COLUMN comment TEXT', (err) => {
+      if (err && !err.message.includes('duplicate column name')) {
+        console.error('添加 comment 字段失败:', err.message);
+      }
+    });
+    db.run('ALTER TABLE repairs ADD COLUMN rated_at DATETIME', (err) => {
+      if (err && !err.message.includes('duplicate column name')) {
+        console.error('添加 rated_at 字段失败:', err.message);
+      }
     });
 
     const insertUser = (username, password, name, role) => {

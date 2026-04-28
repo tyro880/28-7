@@ -3,6 +3,8 @@ import React, { useState, useEffect } from 'react'
 function Repairs({ user }) {
   const [repairs, setRepairs] = useState([])
   const [showModal, setShowModal] = useState(false)
+  const [showRatingModal, setShowRatingModal] = useState(false)
+  const [selectedRepair, setSelectedRepair] = useState(null)
   const [loading, setLoading] = useState(false)
   const [message, setMessage] = useState('')
 
@@ -11,6 +13,11 @@ function Repairs({ user }) {
     description: '',
     location: '',
     deviceType: 'computer'
+  })
+
+  const [ratingForm, setRatingForm] = useState({
+    rating: 5,
+    comment: ''
   })
 
   useEffect(() => {
@@ -62,6 +69,51 @@ function Repairs({ user }) {
     }
   }
 
+  const handleRating = async (e) => {
+    e.preventDefault()
+    setLoading(true)
+
+    try {
+      const response = await fetch(`/api/repairs/${selectedRepair.id}/rate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          rating: ratingForm.rating,
+          comment: ratingForm.comment || null,
+          studentId: user.id
+        })
+      })
+      const data = await response.json()
+
+      if (data.success) {
+        setMessage(data.message)
+        setShowRatingModal(false)
+        setRatingForm({
+          rating: 5,
+          comment: ''
+        })
+        fetchRepairs()
+        setTimeout(() => setMessage(''), 3000)
+      } else {
+        setMessage(data.message)
+        setTimeout(() => setMessage(''), 3000)
+      }
+    } catch (err) {
+      setMessage('评价失败')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const openRatingModal = (repair) => {
+    setSelectedRepair(repair)
+    setRatingForm({
+      rating: 5,
+      comment: ''
+    })
+    setShowRatingModal(true)
+  }
+
   const getStatusBadge = (status) => {
     const statusMap = {
       pending: { text: '待处理', class: 'status-pending' },
@@ -82,6 +134,42 @@ function Repairs({ user }) {
       other: '其他设备'
     }
     return types[type] || type
+  }
+
+  const renderStars = (count, max = 5, interactive = false, onChange = null) => {
+    if (interactive && onChange) {
+      return (
+        <div style={{ display: 'inline-flex', gap: '0.25rem' }}>
+          {Array.from({ length: max }, (_, i) => (
+            <span
+              key={i}
+              onClick={() => onChange(i + 1)}
+              style={{
+                fontSize: '1.5rem',
+                cursor: 'pointer',
+                color: i < count ? '#ffc107' : '#ddd',
+                transition: 'color 0.2s'
+              }}
+              onMouseEnter={(e) => {
+                e.currentTarget.style.color = '#ffc107'
+              }}
+              onMouseLeave={(e) => {
+                if (i >= count) {
+                  e.currentTarget.style.color = '#ddd'
+                }
+              }}
+            >
+              ★
+            </span>
+          ))}
+        </div>
+      )
+    }
+    return (
+      <span style={{ color: '#ffc107' }}>
+        {'★'.repeat(count)}{'☆'.repeat(max - count)}
+      </span>
+    )
   }
 
   return (
@@ -109,6 +197,11 @@ function Repairs({ user }) {
                       <div className="list-item-title">
                         {repair.title}
                         {' '}{getStatusBadge(repair.status)}
+                        {repair.rating && (
+                          <span style={{ marginLeft: '0.5rem' }}>
+                            {renderStars(repair.rating)}
+                          </span>
+                        )}
                       </div>
                       <p style={{ margin: '0.5rem 0', color: '#666' }}>{repair.description}</p>
                       <div className="list-item-meta">
@@ -127,7 +220,27 @@ function Repairs({ user }) {
                           <strong>管理员回复：</strong>{repair.admin_remark}
                         </div>
                       )}
+                      {repair.rating && (
+                        <div style={{ 
+                          marginTop: '0.5rem', 
+                          padding: '0.5rem', 
+                          background: '#fff3cd', 
+                          borderRadius: '4px',
+                          fontSize: '0.875rem'
+                        }}>
+                          <strong>您的评价：</strong>{renderStars(repair.rating)}
+                          {repair.comment && <span style={{ marginLeft: '0.5rem' }}>- {repair.comment}</span>}
+                        </div>
+                      )}
                     </div>
+                    {repair.status === 'completed' && !repair.rating && (
+                      <button 
+                        className="btn btn-warning btn-sm"
+                        onClick={() => openRatingModal(repair)}
+                      >
+                        评价
+                      </button>
+                    )}
                   </div>
                 </div>
               ))}
@@ -190,6 +303,48 @@ function Repairs({ user }) {
                 </div>
                 <button type="submit" className="btn btn-primary" disabled={loading}>
                   {loading ? '提交中...' : '提交报修'}
+                </button>
+              </form>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showRatingModal && selectedRepair && (
+        <div className="modal-overlay" onClick={() => setShowRatingModal(false)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3>评价维修服务</h3>
+              <button className="modal-close" onClick={() => setShowRatingModal(false)}>&times;</button>
+            </div>
+            <div className="modal-body">
+              <div style={{ marginBottom: '1rem', padding: '1rem', background: '#f8f9fa', borderRadius: '4px' }}>
+                <p style={{ margin: 0 }}><strong>报修标题：</strong>{selectedRepair.title}</p>
+                <p style={{ margin: '0.5rem 0 0 0' }}><strong>故障描述：</strong>{selectedRepair.description}</p>
+              </div>
+              <form onSubmit={handleRating}>
+                <div className="form-group">
+                  <label>评分（点击星星进行评分）</label>
+                  <div style={{ marginTop: '0.5rem' }}>
+                    {renderStars(ratingForm.rating, 5, true, (newRating) => {
+                      setRatingForm({...ratingForm, rating: newRating})
+                    })}
+                    <span style={{ marginLeft: '1rem', color: '#666' }}>
+                      {ratingForm.rating} 星
+                    </span>
+                  </div>
+                </div>
+                <div className="form-group">
+                  <label>评价内容（可选）</label>
+                  <textarea
+                    value={ratingForm.comment}
+                    onChange={(e) => setRatingForm({...ratingForm, comment: e.target.value})}
+                    placeholder="请输入您的评价，帮助我们改进服务..."
+                    rows="4"
+                  />
+                </div>
+                <button type="submit" className="btn btn-primary" disabled={loading}>
+                  {loading ? '提交中...' : '提交评价'}
                 </button>
               </form>
             </div>

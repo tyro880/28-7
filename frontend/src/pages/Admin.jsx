@@ -5,9 +5,13 @@ function Admin({ user }) {
   const [lostFoundItems, setLostFoundItems] = useState([])
   const [activities, setActivities] = useState([])
   const [repairs, setRepairs] = useState([])
-  const [repairStats, setRepairStats] = useState({ byStatus: [], total: 0 })
+  const [repairStats, setRepairStats] = useState({ byStatus: [], total: 0, avgRating: 0, ratedCount: 0 })
+  const [recentRatings, setRecentRatings] = useState([])
   const [showActivityModal, setShowActivityModal] = useState(false)
   const [showRepairModal, setShowRepairModal] = useState(false)
+  const [showActivityDetailModal, setShowActivityDetailModal] = useState(false)
+  const [selectedActivity, setSelectedActivity] = useState(null)
+  const [selectedActivityRegistrations, setSelectedActivityRegistrations] = useState([])
   const [selectedRepair, setSelectedRepair] = useState(null)
   const [message, setMessage] = useState('')
   const [loading, setLoading] = useState(false)
@@ -31,6 +35,7 @@ function Admin({ user }) {
     fetchActivities()
     fetchRepairs()
     fetchRepairStats()
+    fetchRecentRatings()
   }, [])
 
   const fetchLostFound = async () => {
@@ -45,7 +50,7 @@ function Admin({ user }) {
 
   const fetchActivities = async () => {
     try {
-      const response = await fetch('/api/activities')
+      const response = await fetch('/api/admin/activities/stats')
       const data = await response.json()
       setActivities(data)
     } catch (err) {
@@ -70,6 +75,26 @@ function Admin({ user }) {
       setRepairStats(data)
     } catch (err) {
       console.error('获取统计失败:', err)
+    }
+  }
+
+  const fetchRecentRatings = async () => {
+    try {
+      const response = await fetch('/api/admin/repairs/recent-ratings')
+      const data = await response.json()
+      setRecentRatings(data)
+    } catch (err) {
+      console.error('获取最近评价失败:', err)
+    }
+  }
+
+  const fetchActivityRegistrations = async (activityId) => {
+    try {
+      const response = await fetch(`/api/admin/activities/${activityId}/registrations`)
+      const data = await response.json()
+      setSelectedActivityRegistrations(data)
+    } catch (err) {
+      console.error('获取活动报名列表失败:', err)
     }
   }
 
@@ -155,6 +180,12 @@ function Admin({ user }) {
     setShowRepairModal(true)
   }
 
+  const openActivityDetail = async (activity) => {
+    setSelectedActivity(activity)
+    await fetchActivityRegistrations(activity.id)
+    setShowActivityDetailModal(true)
+  }
+
   const getStatusBadge = (status) => {
     const statusMap = {
       pending: { text: '待审核', class: 'status-pending' },
@@ -173,7 +204,18 @@ function Admin({ user }) {
     return stat ? stat.count : 0
   }
 
+  const renderStars = (count, max = 5) => {
+    return (
+      <span style={{ color: '#ffc107' }}>
+        {'★'.repeat(count)}{'☆'.repeat(max - count)}
+      </span>
+    )
+  }
+
   const pendingCount = lostFoundItems.filter(i => i.status === 'pending').length
+
+  const checkedInCount = selectedActivityRegistrations.filter(r => r.is_checked_in).length
+  const notCheckedInCount = selectedActivityRegistrations.filter(r => !r.is_checked_in).length
 
   return (
     <div>
@@ -284,6 +326,55 @@ function Admin({ user }) {
                           <span>📅 {new Date(activity.start_time).toLocaleString()}</span>
                           <span>👥 报名：{activity.current_participants}/{activity.max_participants}</span>
                         </div>
+                        <div style={{ 
+                          marginTop: '1rem', 
+                          padding: '0.75rem', 
+                          background: '#f8f9fa', 
+                          borderRadius: '4px' 
+                        }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                            <span style={{ fontWeight: 'bold' }}>签到率</span>
+                            <span style={{ 
+                              fontSize: '1.25rem', 
+                              fontWeight: 'bold',
+                              color: activity.checkin_rate >= 80 ? '#28a745' : activity.checkin_rate >= 50 ? '#ffc107' : '#dc3545'
+                            }}>
+                              {activity.checkin_rate}%
+                            </span>
+                          </div>
+                          <div style={{ 
+                            marginTop: '0.5rem', 
+                            background: '#e9ecef', 
+                            borderRadius: '4px', 
+                            height: '8px',
+                            overflow: 'hidden'
+                          }}>
+                            <div style={{ 
+                              width: `${activity.checkin_rate}%`, 
+                              height: '100%',
+                              background: activity.checkin_rate >= 80 ? '#28a745' : activity.checkin_rate >= 50 ? '#ffc107' : '#dc3545',
+                              transition: 'width 0.3s'
+                            }}></div>
+                          </div>
+                          <div style={{ 
+                            marginTop: '0.5rem', 
+                            fontSize: '0.875rem', 
+                            color: '#666',
+                            display: 'flex',
+                            justifyContent: 'space-between'
+                          }}>
+                            <span>已签到：{activity.checked_in_count || 0} 人</span>
+                            <span>未签到：{(activity.total_registrations || 0) - (activity.checked_in_count || 0)} 人</span>
+                          </div>
+                        </div>
+                        <div className="btn-group" style={{ marginTop: '1rem' }}>
+                          <button 
+                            className="btn btn-info btn-sm"
+                            onClick={() => openActivityDetail(activity)}
+                          >
+                            查看签到详情
+                          </button>
+                        </div>
                       </div>
                     </div>
                   ))}
@@ -296,7 +387,7 @@ function Admin({ user }) {
 
       {activeSection === 'repairs' && (
         <div>
-          <div className="grid grid-3" style={{ marginBottom: '1.5rem' }}>
+          <div className="grid grid-4" style={{ marginBottom: '1.5rem' }}>
             <div className="stats-card">
               <div className="number">{repairStats.total}</div>
               <div className="label">总报修数</div>
@@ -313,7 +404,62 @@ function Admin({ user }) {
               </div>
               <div className="label">已完成</div>
             </div>
+            <div className="stats-card">
+              <div className="number" style={{ color: '#6f42c1' }}>
+                {repairStats.avgRating > 0 ? repairStats.avgRating : '-'}
+              </div>
+              <div className="label">
+                平均评分 
+                {repairStats.avgRating > 0 && (
+                  <span style={{ marginLeft: '0.25rem' }}>
+                    {renderStars(Math.round(repairStats.avgRating))}
+                  </span>
+                )}
+                <span style={{ fontSize: '0.75rem', color: '#666', display: 'block' }}>
+                  ({repairStats.ratedCount} 条评价)
+                </span>
+              </div>
+            </div>
           </div>
+
+          {recentRatings.length > 0 && (
+            <div className="card" style={{ marginBottom: '1.5rem' }}>
+              <div className="card-header">
+                <h3>最近评价</h3>
+              </div>
+              <div className="card-body">
+                <div style={{ display: 'grid', gap: '1rem' }}>
+                  {recentRatings.slice(0, 5).map(rating => (
+                    <div key={rating.id} style={{ 
+                      padding: '1rem', 
+                      background: '#f8f9fa', 
+                      borderRadius: '4px'
+                    }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <div>
+                          <strong>{rating.title}</strong>
+                          <span style={{ marginLeft: '0.5rem', fontSize: '0.875rem', color: '#666' }}>
+                            - {rating.reporter_name}
+                          </span>
+                        </div>
+                        <div>
+                          {renderStars(rating.rating)}
+                        </div>
+                      </div>
+                      {rating.comment && (
+                        <p style={{ margin: '0.5rem 0 0 0', color: '#666', fontSize: '0.875rem' }}>
+                          "{rating.comment}"
+                        </p>
+                      )}
+                      <p style={{ margin: '0.25rem 0 0 0', fontSize: '0.75rem', color: '#999' }}>
+                        {new Date(rating.rated_at).toLocaleString()}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
 
           <div className="card">
             <div className="card-header">
@@ -333,6 +479,11 @@ function Admin({ user }) {
                           <div className="list-item-title">
                             {repair.title}
                             {' '}{getStatusBadge(repair.status)}
+                            {repair.rating && (
+                              <span style={{ marginLeft: '0.5rem' }}>
+                                {renderStars(repair.rating)}
+                              </span>
+                            )}
                           </div>
                           <p style={{ margin: '0.5rem 0', color: '#666' }}>{repair.description}</p>
                           <div className="list-item-meta">
@@ -350,6 +501,17 @@ function Admin({ user }) {
                               fontSize: '0.875rem'
                             }}>
                               <strong>回复：</strong>{repair.admin_remark}
+                            </div>
+                          )}
+                          {repair.comment && (
+                            <div style={{ 
+                              marginTop: '0.5rem', 
+                              padding: '0.5rem', 
+                              background: '#fff3cd', 
+                              borderRadius: '4px',
+                              fontSize: '0.875rem'
+                            }}>
+                              <strong>学生评价：</strong>{renderStars(repair.rating)} - {repair.comment}
                             </div>
                           )}
                         </div>
@@ -445,6 +607,122 @@ function Admin({ user }) {
         </div>
       )}
 
+      {showActivityDetailModal && selectedActivity && (
+        <div className="modal-overlay" onClick={() => setShowActivityDetailModal(false)}>
+          <div className="modal" style={{ maxWidth: '700px' }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3>{selectedActivity.title} - 签到详情</h3>
+              <button className="modal-close" onClick={() => setShowActivityDetailModal(false)}>&times;</button>
+            </div>
+            <div className="modal-body">
+              <div style={{ 
+                display: 'grid', 
+                gridTemplateColumns: '1fr 1fr', 
+                gap: '1rem', 
+                marginBottom: '1.5rem' 
+              }}>
+                <div style={{ 
+                  padding: '1rem', 
+                  background: '#d4edda', 
+                  borderRadius: '4px',
+                  textAlign: 'center'
+                }}>
+                  <div style={{ fontSize: '1.5rem', fontWeight: 'bold', color: '#155724' }}>
+                    {checkedInCount}
+                  </div>
+                  <div style={{ color: '#155724' }}>已签到</div>
+                </div>
+                <div style={{ 
+                  padding: '1rem', 
+                  background: '#fff3cd', 
+                  borderRadius: '4px',
+                  textAlign: 'center'
+                }}>
+                  <div style={{ fontSize: '1.5rem', fontWeight: 'bold', color: '#856404' }}>
+                    {notCheckedInCount}
+                  </div>
+                  <div style={{ color: '#856404' }}>未签到</div>
+                </div>
+              </div>
+
+              {checkedInCount > 0 && (
+                <div style={{ marginBottom: '1.5rem' }}>
+                  <h4 style={{ margin: '0 0 0.5rem 0', color: '#155724' }}>
+                    ✓ 已签到人员 ({checkedInCount})
+                  </h4>
+                  <div style={{ 
+                    maxHeight: '200px', 
+                    overflowY: 'auto',
+                    border: '1px solid #c3e6cb',
+                    borderRadius: '4px'
+                  }}>
+                    {selectedActivityRegistrations.filter(r => r.is_checked_in).map(reg => (
+                      <div key={reg.id} style={{ 
+                        padding: '0.75rem 1rem', 
+                        borderBottom: '1px solid #c3e6cb',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center'
+                      }}>
+                        <div>
+                          <strong>{reg.student_name}</strong>
+                          <span style={{ marginLeft: '0.5rem', color: '#666', fontSize: '0.875rem' }}>
+                            签到码：{reg.checkin_code}
+                          </span>
+                        </div>
+                        <span style={{ fontSize: '0.875rem', color: '#666' }}>
+                          {new Date(reg.checked_in_at).toLocaleString()}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {notCheckedInCount > 0 && (
+                <div>
+                  <h4 style={{ margin: '0 0 0.5rem 0', color: '#856404' }}>
+                    ⏳ 未签到人员 ({notCheckedInCount})
+                  </h4>
+                  <div style={{ 
+                    maxHeight: '200px', 
+                    overflowY: 'auto',
+                    border: '1px solid #ffeeba',
+                    borderRadius: '4px'
+                  }}>
+                    {selectedActivityRegistrations.filter(r => !r.is_checked_in).map(reg => (
+                      <div key={reg.id} style={{ 
+                        padding: '0.75rem 1rem', 
+                        borderBottom: '1px solid #ffeeba',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center'
+                      }}>
+                        <div>
+                          <strong>{reg.student_name}</strong>
+                          <span style={{ marginLeft: '0.5rem', color: '#666', fontSize: '0.875rem' }}>
+                            签到码：{reg.checkin_code}
+                          </span>
+                        </div>
+                        <span style={{ fontSize: '0.875rem', color: '#666' }}>
+                          报名时间：{new Date(reg.registered_at).toLocaleString()}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {selectedActivityRegistrations.length === 0 && (
+                <div className="empty-state">
+                  <p>暂无报名人员</p>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {showRepairModal && selectedRepair && (
         <div className="modal-overlay" onClick={() => setShowRepairModal(false)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
@@ -457,6 +735,13 @@ function Admin({ user }) {
                 <p><strong>标题：</strong>{selectedRepair.title}</p>
                 <p><strong>描述：</strong>{selectedRepair.description}</p>
                 <p><strong>当前状态：</strong>{getStatusBadge(selectedRepair.status)}</p>
+                {selectedRepair.rating && (
+                  <p>
+                    <strong>学生评价：</strong>
+                    {renderStars(selectedRepair.rating)}
+                    {selectedRepair.comment && ` - ${selectedRepair.comment}`}
+                  </p>
+                )}
               </div>
               <form onSubmit={handleUpdateRepair}>
                 <div className="form-group">

@@ -124,6 +124,10 @@ app.post('/api/activities', async (req, res) => {
   }
 });
 
+function generateCheckinCode() {
+  return Math.random().toString(36).substring(2, 8).toUpperCase();
+}
+
 app.post('/api/activities/:id/register', async (req, res) => {
   const { id } = req.params;
   const { studentId, studentName } = req.body;
@@ -143,14 +147,32 @@ app.post('/api/activities/:id/register', async (req, res) => {
       return res.json({ success: false, message: '您已报名过此活动' });
     }
     
+    let checkinCode;
+    let codeUnique = false;
+    let attempts = 0;
+    
+    while (!codeUnique && attempts < 10) {
+      checkinCode = generateCheckinCode();
+      const existingCode = await getQuery('SELECT id FROM activity_registrations WHERE checkin_code = ?', [checkinCode]);
+      if (!existingCode) {
+        codeUnique = true;
+      }
+      attempts++;
+    }
+    
+    if (!codeUnique) {
+      return res.json({ success: false, message: '生成签到码失败，请稍后重试' });
+    }
+    
     await runQuery(`
-      INSERT INTO activity_registrations (activity_id, student_id, student_name)
-      VALUES (?, ?, ?)
-    `, [id, studentId, studentName]);
+      INSERT INTO activity_registrations (activity_id, student_id, student_name, checkin_code)
+      VALUES (?, ?, ?, ?)
+    `, [id, studentId, studentName, checkinCode]);
     
     await runQuery('UPDATE activities SET current_participants = current_participants + 1 WHERE id = ?', [id]);
-    res.json({ success: true });
+    res.json({ success: true, checkinCode });
   } catch (err) {
+    console.error('报名失败:', err);
     res.json({ success: false, message: '报名失败' });
   }
 });
@@ -177,13 +199,107 @@ app.get('/api/students/:id/registrations', async (req, res) => {
   const { id } = req.params;
   try {
     const registrations = await allQuery(`
-      SELECT ar.*, a.title as activity_title, a.location, a.start_time, a.max_participants, a.current_participants
+      SELECT ar.*, a.title as activity_title, a.location, a.start_time, a.end_time, a.max_participants, a.current_participants
       FROM activity_registrations ar
       JOIN activities a ON ar.activity_id = a.id
       WHERE ar.student_id = ?
     `, [id]);
     res.json(registrations);
   } catch (err) {
+    console.error('获取报名记录失败:', err);
+    res.json([]);
+  }
+});
+
+app.post('/api/activities/:id/checkin', async (req, res) => {
+  const { id } = req.params;
+  const { studentId, checkinCode } = req.body;
+  
+  try {
+    const registration = await getQuery(`
+      SELECT ar.*, a.start_time, a.end_time
+      FROM activity_registrations ar
+      JOIN activities a ON ar.activity_id = a.id
+      WHERE ar.activity_id = ? AND ar.student_id = ?
+    `, [id, studentId]);
+    
+    if (!registration) {
+      return res.json({ success: false, message: '您未报名此活动' });
+    }
+    
+    if (registration.is_checked_in) {
+      return res.json({ success: false, message: '您已完成签到' });
+    }
+    
+    if (registration.checkin_code !== checkinCode) {
+      return res.json({ success: false, message: '签到码不正确' });
+    }
+    
+    const now = new Date();
+    const startTime = new Date(registration.start_time);
+    const endTime = new Date(registration.end_time);
+    
+    if (now < startTime) {
+      return res.json({ success: false, message: '活动尚未开始，暂无法签到' });
+    }
+    
+    if (now > endTime) {
+      return res.json({ success: false, message: '活动已结束，无法签到' });
+    }
+    
+    await runQuery(`
+      UPDATE activity_registrations 
+      SET is_checked_in = 1, checked_in_at = datetime('now')
+      WHERE activity_id = ? AND student_id = ?
+    `, [id, studentId]);
+    
+    res.json({ success: true, message: '签到成功！' });
+  } catch (err) {
+    console.error('签到失败:', err);
+    res.json({ success: false, message: '签到失败' });
+  }
+});
+
+app.get('/api/admin/activities/:id/registrations', async (req, res) => {
+  const { id } = req.params;
+  try {
+    const registrations = await allQuery(`
+      SELECT ar.*, a.title as activity_title
+      FROM activity_registrations ar
+      JOIN activities a ON ar.activity_id = a.id
+      WHERE ar.activity_id = ?
+      ORDER BY ar.registered_at ASC
+    `, [id]);
+    res.json(registrations);
+  } catch (err) {
+    console.error('获取活动报名列表失败:', err);
+    res.json([]);
+  }
+});
+
+app.get('/api/admin/activities/stats', async (req, res) => {
+  try {
+    const activities = await allQuery(`
+      SELECT 
+        a.*,
+        COUNT(ar.id) as total_registrations,
+        SUM(CASE WHEN ar.is_checked_in = 1 THEN 1 ELSE 0 END) as checked_in_count
+      FROM activities a
+      LEFT JOIN activity_registrations ar ON a.id = ar.activity_id
+      GROUP BY a.id
+      ORDER BY a.start_time DESC
+    `);
+    
+    const result = activities.map(a => ({
+      ...a,
+      checkin_rate: a.total_registrations > 0 
+        ? Math.round((a.checked_in_count / a.total_registrations) * 100) 
+        : 0
+    }));
+    
+    res.json(result);
+  } catch (err) {
+    console.error('获取活动统计失败:', err);
     res.json([]);
   }
 });
@@ -225,6 +341,42 @@ app.put('/api/admin/repairs/:id', async (req, res) => {
   }
 });
 
+app.post('/api/repairs/:id/rate', async (req, res) => {
+  const { id } = req.params;
+  const { rating, comment, studentId } = req.body;
+  
+  try {
+    if (!rating || rating < 1 || rating > 5) {
+      return res.json({ success: false, message: '评分必须在1-5星之间' });
+    }
+    
+    const repair = await getQuery('SELECT * FROM repairs WHERE id = ? AND reporter_id = ?', [id, studentId]);
+    
+    if (!repair) {
+      return res.json({ success: false, message: '工单不存在或不属于您' });
+    }
+    
+    if (repair.status !== 'completed') {
+      return res.json({ success: false, message: '只有已完成的工单才能评价' });
+    }
+    
+    if (repair.rating) {
+      return res.json({ success: false, message: '您已评价过此工单' });
+    }
+    
+    await runQuery(`
+      UPDATE repairs 
+      SET rating = ?, comment = ?, rated_at = datetime('now')
+      WHERE id = ?
+    `, [rating, comment || null, id]);
+    
+    res.json({ success: true, message: '评价提交成功！' });
+  } catch (err) {
+    console.error('评价失败:', err);
+    res.json({ success: false, message: '评价失败' });
+  }
+});
+
 app.get('/api/admin/repairs/stats', async (req, res) => {
   try {
     const stats = await allQuery(`
@@ -237,12 +389,52 @@ app.get('/api/admin/repairs/stats', async (req, res) => {
     
     const total = await getQuery('SELECT COUNT(*) as count FROM repairs');
     
+    const avgRatingResult = await getQuery(`
+      SELECT AVG(rating) as avg_rating 
+      FROM repairs 
+      WHERE rating IS NOT NULL
+    `);
+    
+    const ratedCount = await getQuery(`
+      SELECT COUNT(*) as count 
+      FROM repairs 
+      WHERE rating IS NOT NULL
+    `);
+    
     res.json({
       byStatus: stats,
-      total: total ? total.count : 0
+      total: total ? total.count : 0,
+      avgRating: avgRatingResult && avgRatingResult.avg_rating 
+        ? Math.round(avgRatingResult.avg_rating * 10) / 10 
+        : 0,
+      ratedCount: ratedCount ? ratedCount.count : 0
     });
   } catch (err) {
-    res.json({ byStatus: [], total: 0 });
+    console.error('获取报修统计失败:', err);
+    res.json({ byStatus: [], total: 0, avgRating: 0, ratedCount: 0 });
+  }
+});
+
+app.get('/api/admin/repairs/recent-ratings', async (req, res) => {
+  try {
+    const ratings = await allQuery(`
+      SELECT 
+        r.id,
+        r.title,
+        r.rating,
+        r.comment,
+        r.rated_at,
+        r.reporter_name
+      FROM repairs r
+      WHERE r.rating IS NOT NULL
+      ORDER BY r.rated_at DESC
+      LIMIT 10
+    `);
+    
+    res.json(ratings);
+  } catch (err) {
+    console.error('获取最近评价失败:', err);
+    res.json([]);
   }
 });
 
