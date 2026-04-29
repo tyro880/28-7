@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useCallback } from 'react'
 
 function Repairs({ user }) {
   const [repairs, setRepairs] = useState([])
@@ -7,6 +7,7 @@ function Repairs({ user }) {
   const [selectedRepair, setSelectedRepair] = useState(null)
   const [loading, setLoading] = useState(false)
   const [message, setMessage] = useState('')
+  const [notification, setNotification] = useState(null)
 
   const [formData, setFormData] = useState({
     title: '',
@@ -22,7 +23,60 @@ function Repairs({ user }) {
 
   useEffect(() => {
     fetchRepairs()
+    setupSSE()
+    return () => {
+      if (window.sseSourceStudent) {
+        window.sseSourceStudent.close()
+      }
+    }
   }, [])
+
+  const setupSSE = useCallback(() => {
+    if (window.sseSourceStudent) {
+      window.sseSourceStudent.close()
+    }
+
+    const sseUrl = `http://localhost:3001/api/sse/${user.id}`
+    const eventSource = new EventSource(sseUrl)
+    window.sseSourceStudent = eventSource
+
+    eventSource.onopen = () => {
+      console.log('学生SSE连接已建立')
+    }
+
+    eventSource.onmessage = (event) => {
+      try {
+        const data = JSON.parse(event.data)
+        console.log('学生收到SSE消息:', data)
+        handleSSEMessage(data)
+      } catch (err) {
+        console.error('解析SSE消息失败:', err)
+      }
+    }
+
+    eventSource.onerror = (err) => {
+      console.error('学生SSE连接错误:', err)
+      eventSource.close()
+      setTimeout(() => setupSSE(), 3000)
+    }
+  }, [user.id])
+
+  const handleSSEMessage = (data) => {
+    switch (data.type) {
+      case 'repair_status_updated':
+      case 'repair_progress_updated':
+        setNotification({
+          type: data.type === 'repair_progress_updated' ? 'info' : 'success',
+          message: data.message,
+          repairId: data.repairId
+        })
+        fetchRepairs()
+        setTimeout(() => setNotification(null), 5000)
+        break
+      default:
+        break
+    }
+  }
 
   const fetchRepairs = async () => {
     try {
@@ -117,12 +171,25 @@ function Repairs({ user }) {
   const getStatusBadge = (status) => {
     const statusMap = {
       pending: { text: '待处理', class: 'status-pending' },
+      assigned: { text: '已指派', class: 'status-assigned' },
       processing: { text: '处理中', class: 'status-processing' },
       completed: { text: '已完成', class: 'status-completed' },
       rejected: { text: '已拒绝', class: 'status-rejected' }
     }
     const s = statusMap[status] || { text: status, class: '' }
     return <span className={`status-badge ${s.class}`}>{s.text}</span>
+  }
+
+  const getProgressBadge = (progress) => {
+    const progressMap = {
+      pending: { text: '待处理', class: 'status-pending' },
+      assigned: { text: '已指派', class: 'status-assigned' },
+      arrived: { text: '已到达', class: 'status-arrived' },
+      repairing: { text: '维修中', class: 'status-repairing' },
+      completed: { text: '已完成', class: 'status-completed' }
+    }
+    const p = progressMap[progress] || { text: progress, class: '' }
+    return <span className={`status-badge ${p.class}`}>{p.text}</span>
   }
 
   const getDeviceTypeText = (type) => {
@@ -174,6 +241,15 @@ function Repairs({ user }) {
 
   return (
     <div>
+      {message && <div className="message message-success">{message}</div>}
+      
+      {notification && (
+        <div className={`message ${notification.type === 'success' ? 'message-success' : 'message-info'}`} 
+             style={{ position: 'fixed', top: '20px', right: '20px', zIndex: '9999', maxWidth: '400px' }}>
+          {notification.message}
+        </div>
+      )}
+
       <div className="card">
         <div className="card-header">
           <h3>设备报修</h3>
@@ -182,8 +258,6 @@ function Repairs({ user }) {
           </button>
         </div>
         <div className="card-body">
-          {message && <div className="message message-success">{message}</div>}
-
           {repairs.length === 0 ? (
             <div className="empty-state">
               <p>暂无报修记录</p>
@@ -197,6 +271,11 @@ function Repairs({ user }) {
                       <div className="list-item-title">
                         {repair.title}
                         {' '}{getStatusBadge(repair.status)}
+                        {repair.current_progress && repair.current_progress !== 'pending' && (
+                          <span style={{ marginLeft: '0.5rem' }}>
+                            {getProgressBadge(repair.current_progress)}
+                          </span>
+                        )}
                         {repair.rating && (
                           <span style={{ marginLeft: '0.5rem' }}>
                             {renderStars(repair.rating)}
@@ -207,6 +286,9 @@ function Repairs({ user }) {
                       <div className="list-item-meta">
                         <span>🖥️ {getDeviceTypeText(repair.device_type)}</span>
                         <span>📍 {repair.location}</span>
+                        {repair.assigned_to_name && (
+                          <span>🔧 维修人员：{repair.assigned_to_name}</span>
+                        )}
                         <span>📅 提交时间：{new Date(repair.created_at).toLocaleString()}</span>
                       </div>
                       {repair.admin_remark && (

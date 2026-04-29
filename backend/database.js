@@ -79,7 +79,7 @@ function initializeDatabase() {
       if (err) console.error('创建 activity_registrations 表失败:', err.message);
     });
     
-    db.run('ALTER TABLE activity_registrations ADD COLUMN checkin_code TEXT', (err) => {
+    db.run('ALTER TABLE activity_registrations ADD COLUMN checkin_code TEXT UNIQUE', (err) => {
       if (err && !err.message.includes('duplicate column name')) {
         console.error('添加 checkin_code 字段失败:', err.message);
       }
@@ -111,7 +111,12 @@ function initializeDatabase() {
         rating INTEGER,
         comment TEXT,
         rated_at DATETIME,
-        FOREIGN KEY (reporter_id) REFERENCES users(id)
+        assigned_to INTEGER,
+        assigned_to_name TEXT,
+        current_progress TEXT DEFAULT 'pending',
+        progress_updated_at DATETIME,
+        FOREIGN KEY (reporter_id) REFERENCES users(id),
+        FOREIGN KEY (assigned_to) REFERENCES users(id)
       )
     `, (err) => {
       if (err) console.error('创建 repairs 表失败:', err.message);
@@ -131,6 +136,42 @@ function initializeDatabase() {
       if (err && !err.message.includes('duplicate column name')) {
         console.error('添加 rated_at 字段失败:', err.message);
       }
+    });
+    db.run('ALTER TABLE repairs ADD COLUMN assigned_to INTEGER', (err) => {
+      if (err && !err.message.includes('duplicate column name')) {
+        console.error('添加 assigned_to 字段失败:', err.message);
+      }
+    });
+    db.run('ALTER TABLE repairs ADD COLUMN assigned_to_name TEXT', (err) => {
+      if (err && !err.message.includes('duplicate column name')) {
+        console.error('添加 assigned_to_name 字段失败:', err.message);
+      }
+    });
+    db.run('ALTER TABLE repairs ADD COLUMN current_progress TEXT DEFAULT "pending"', (err) => {
+      if (err && !err.message.includes('duplicate column name')) {
+        console.error('添加 current_progress 字段失败:', err.message);
+      }
+    });
+    db.run('ALTER TABLE repairs ADD COLUMN progress_updated_at DATETIME', (err) => {
+      if (err && !err.message.includes('duplicate column name')) {
+        console.error('添加 progress_updated_at 字段失败:', err.message);
+      }
+    });
+
+    db.run(`
+      CREATE TABLE IF NOT EXISTS repair_progress (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        repair_id INTEGER NOT NULL,
+        progress_status TEXT NOT NULL,
+        progress_description TEXT,
+        updated_by INTEGER NOT NULL,
+        updated_by_name TEXT NOT NULL,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (repair_id) REFERENCES repairs(id),
+        FOREIGN KEY (updated_by) REFERENCES users(id)
+      )
+    `, (err) => {
+      if (err) console.error('创建 repair_progress 表失败:', err.message);
     });
 
     const insertUser = (username, password, name, role) => {
@@ -158,6 +199,8 @@ function initializeDatabase() {
     insertUser('admin', 'admin123', '管理员', 'admin');
     insertUser('student1', '123456', '张三', 'student');
     insertUser('student2', '123456', '李四', 'student');
+    insertUser('repair1', '123456', '王维修', 'maintainer');
+    insertUser('repair2', '123456', '李修理', 'maintainer');
 
     console.log('数据库表初始化完成');
     console.log('测试账号:');

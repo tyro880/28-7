@@ -9,6 +9,45 @@ const PORT = 3001;
 app.use(cors());
 app.use(bodyParser.json());
 
+const sseClients = new Map();
+const sseClientIdCounter = { value: 0 };
+
+function generateSseClientId() {
+  sseClientIdCounter.value += 1;
+  return sseClientIdCounter.value;
+}
+
+function addSseClient(userId, res) {
+  if (!sseClients.has(userId)) {
+    sseClients.set(userId, new Map());
+  }
+  const clientId = generateSseClientId();
+  sseClients.get(userId).set(clientId, res);
+  return clientId;
+}
+
+function removeSseClient(userId, clientId) {
+  if (sseClients.has(userId)) {
+    sseClients.get(userId).delete(clientId);
+    if (sseClients.get(userId).size === 0) {
+      sseClients.delete(userId);
+    }
+  }
+}
+
+function broadcastToUser(userId, data) {
+  if (sseClients.has(userId)) {
+    const clients = sseClients.get(userId);
+    clients.forEach((res) => {
+      try {
+        res.write(`data: ${JSON.stringify(data)}\n\n`);
+      } catch (err) {
+        console.error('SSE推送失败:', err);
+      }
+    });
+  }
+}
+
 function runQuery(sql, params = []) {
   return new Promise((resolve, reject) => {
     db.run(sql, params, function(err) {
@@ -436,6 +475,211 @@ app.get('/api/admin/repairs/recent-ratings', async (req, res) => {
     console.error('获取最近评价失败:', err);
     res.json([]);
   }
+});
+
+app.get('/api/maintainers', async (req, res) => {
+  try {
+    const maintainers = await allQuery(`
+      SELECT id, username, name, role 
+      FROM users 
+      WHERE role = 'maintainer'
+      ORDER BY name
+    `);
+    res.json(maintainers);
+  } catch (err) {
+    console.error('获取维修人员列表失败:', err);
+    res.json([]);
+  }
+});
+
+app.put('/api/admin/repairs/:id/assign', async (req, res) => {
+  const { id } = req.params;
+  const { maintainerId, maintainerName } = req.body;
+  
+  try {
+    const repair = await getQuery('SELECT * FROM repairs WHERE id = ?', [id]);
+    if (!repair) {
+      return res.json({ success: false, message: '工单不存在' });
+    }
+    
+    await runQuery(`
+      UPDATE repairs 
+      SET assigned_to = ?, assigned_to_name = ?, status = 'assigned', updated_at = datetime('now')
+      WHERE id = ?
+    `, [maintainerId, maintainerName, id]);
+    
+    const progressDescription = `已指派维修人员：${maintainerName}`;
+    await runQuery(`
+      INSERT INTO repair_progress (repair_id, progress_status, progress_description, updated_by, updated_by_name)
+      VALUES (?, 'assigned', ?, ?, '管理员')
+    `, [id, progressDescription, maintainerId]);
+    
+    const updatedRepair = await getQuery('SELECT * FROM repairs WHERE id = ?', [id]);
+    
+    broadcastToUser(repair.reporter_id, {
+      type: 'repair_status_updated',
+      repairId: id,
+      repair: updatedRepair,
+      message: `您的报修工单已指派维修人员：${maintainerName}`
+    });
+    
+    broadcastToUser(maintainerId, {
+      type: 'new_repair_assigned',
+      repairId: id,
+      repair: updatedRepair,
+      message: `您有新的报修工单需要处理：${updatedRepair.title}`
+    });
+    
+    res.json({ success: true, repair: updatedRepair });
+  } catch (err) {
+    console.error('派单失败:', err);
+    res.json({ success: false, message: '派单失败' });
+  }
+});
+
+app.get('/api/maintainer/repairs', async (req, res) => {
+  const { maintainerId } = req.query;
+  
+  try {
+    if (!maintainerId) {
+      return res.json({ success: false, message: '缺少维修人员ID' });
+    }
+    
+    const repairs = await allQuery(`
+      SELECT * FROM repairs 
+      WHERE assigned_to = ?
+      ORDER BY created_at DESC
+    `, [maintainerId]);
+    
+    res.json(repairs);
+  } catch (err) {
+    console.error('获取维修人员工单失败:', err);
+    res.json([]);
+  }
+});
+
+app.put('/api/maintainer/repairs/:id/progress', async (req, res) => {
+  const { id } = req.params;
+  const { progress, progressDescription, maintainerId, maintainerName } = req.body;
+  
+  try {
+    const repair = await getQuery('SELECT * FROM repairs WHERE id = ?', [id]);
+    if (!repair) {
+      return res.json({ success: false, message: '工单不存在' });
+    }
+    
+    if (repair.assigned_to !== parseInt(maintainerId)) {
+      return res.json({ success: false, message: '您没有权限处理此工单' });
+    }
+    
+    const statusMap = {
+      'pending': 'pending',
+      'assigned': 'assigned',
+      'arrived': 'processing',
+      'repairing': 'processing',
+      'completed': 'completed'
+    };
+    
+    const newStatus = statusMap[progress] || progress;
+    
+    await runQuery(`
+      UPDATE repairs 
+      SET current_progress = ?, progress_updated_at = datetime('now'), status = ?, updated_at = datetime('now')
+      WHERE id = ?
+    `, [progress, newStatus, id]);
+    
+    const description = progressDescription || getProgressDefaultDescription(progress);
+    await runQuery(`
+      INSERT INTO repair_progress (repair_id, progress_status, progress_description, updated_by, updated_by_name)
+      VALUES (?, ?, ?, ?, ?)
+    `, [id, progress, description, maintainerId, maintainerName]);
+    
+    const updatedRepair = await getQuery('SELECT * FROM repairs WHERE id = ?', [id]);
+    const progressHistory = await allQuery(`
+      SELECT * FROM repair_progress 
+      WHERE repair_id = ? 
+      ORDER BY created_at DESC
+    `, [id]);
+    
+    broadcastToUser(repair.reporter_id, {
+      type: 'repair_progress_updated',
+      repairId: id,
+      repair: updatedRepair,
+      progress: progress,
+      progressDescription: description,
+      message: description
+    });
+    
+    broadcastToUser(maintainerId, {
+      type: 'repair_progress_updated_self',
+      repairId: id,
+      repair: updatedRepair,
+      progress: progress,
+      progressDescription: description
+    });
+    
+    res.json({ 
+      success: true, 
+      repair: updatedRepair,
+      progressHistory: progressHistory
+    });
+  } catch (err) {
+    console.error('更新进度失败:', err);
+    res.json({ success: false, message: '更新进度失败' });
+  }
+});
+
+function getProgressDefaultDescription(progress) {
+  const descriptions = {
+    'pending': '工单已创建，等待处理',
+    'assigned': '工单已指派维修人员',
+    'arrived': '维修人员已到达现场',
+    'repairing': '正在维修中',
+    'completed': '维修已完成'
+  };
+  return descriptions[progress] || '进度已更新';
+}
+
+app.get('/api/repairs/:id/progress', async (req, res) => {
+  const { id } = req.params;
+  
+  try {
+    const progressHistory = await allQuery(`
+      SELECT * FROM repair_progress 
+      WHERE repair_id = ? 
+      ORDER BY created_at ASC
+    `, [id]);
+    
+    res.json(progressHistory);
+  } catch (err) {
+    console.error('获取进度历史失败:', err);
+    res.json([]);
+  }
+});
+
+app.get('/api/sse/:userId', (req, res) => {
+  const { userId } = req.params;
+  
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream',
+    'Cache-Control': 'no-cache',
+    'Connection': 'keep-alive',
+    'X-Accel-Buffering': 'no'
+  });
+  
+  const clientId = addSseClient(parseInt(userId), res);
+  
+  res.write(`data: ${JSON.stringify({ type: 'connected', message: 'SSE连接已建立' })}\n\n`);
+  
+  req.on('close', () => {
+    console.log(`SSE客户端断开连接: userId=${userId}, clientId=${clientId}`);
+    removeSseClient(parseInt(userId), clientId);
+  });
+  
+  req.on('error', (err) => {
+    console.error('SSE连接错误:', err);
+    removeSseClient(parseInt(userId), clientId);
+  });
 });
 
 app.listen(PORT, () => {

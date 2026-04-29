@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useCallback } from 'react'
 
 function Admin({ user }) {
   const [activeSection, setActiveSection] = useState('lostFound')
@@ -7,6 +7,7 @@ function Admin({ user }) {
   const [repairs, setRepairs] = useState([])
   const [repairStats, setRepairStats] = useState({ byStatus: [], total: 0, avgRating: 0, ratedCount: 0 })
   const [recentRatings, setRecentRatings] = useState([])
+  const [maintainers, setMaintainers] = useState([])
   const [showActivityModal, setShowActivityModal] = useState(false)
   const [showRepairModal, setShowRepairModal] = useState(false)
   const [showActivityDetailModal, setShowActivityDetailModal] = useState(false)
@@ -27,7 +28,8 @@ function Admin({ user }) {
 
   const [repairUpdate, setRepairUpdate] = useState({
     status: 'processing',
-    adminRemark: ''
+    adminRemark: '',
+    assignedMaintainerId: ''
   })
 
   useEffect(() => {
@@ -36,7 +38,52 @@ function Admin({ user }) {
     fetchRepairs()
     fetchRepairStats()
     fetchRecentRatings()
+    fetchMaintainers()
+    setupSSE()
+    return () => {
+      if (window.sseSourceAdmin) {
+        window.sseSourceAdmin.close()
+      }
+    }
   }, [])
+
+  const setupSSE = useCallback(() => {
+    if (window.sseSourceAdmin) {
+      window.sseSourceAdmin.close()
+    }
+
+    const sseUrl = `http://localhost:3001/api/sse/${user.id}`
+    const eventSource = new EventSource(sseUrl)
+    window.sseSourceAdmin = eventSource
+
+    eventSource.onopen = () => {
+      console.log('管理员SSE连接已建立')
+    }
+
+    eventSource.onmessage = (event) => {
+      try {
+        const data = JSON.parse(event.data)
+        console.log('管理员收到SSE消息:', data)
+      } catch (err) {
+        console.error('解析SSE消息失败:', err)
+      }
+    }
+
+    eventSource.onerror = (err) => {
+      console.error('管理员SSE连接错误:', err)
+      eventSource.close()
+    }
+  }, [user.id])
+
+  const fetchMaintainers = async () => {
+    try {
+      const response = await fetch('/api/maintainers')
+      const data = await response.json()
+      setMaintainers(data)
+    } catch (err) {
+      console.error('获取维修人员列表失败:', err)
+    }
+  }
 
   const fetchLostFound = async () => {
     try {
@@ -154,10 +201,35 @@ function Admin({ user }) {
     setLoading(true)
 
     try {
+      if (repairUpdate.assignedMaintainerId && !selectedRepair.assigned_to) {
+        const maintainer = maintainers.find(m => m.id === parseInt(repairUpdate.assignedMaintainerId))
+        if (maintainer) {
+          const assignResponse = await fetch(`/api/admin/repairs/${selectedRepair.id}/assign`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              maintainerId: maintainer.id,
+              maintainerName: maintainer.name
+            })
+          })
+          const assignData = await assignResponse.json()
+          
+          if (!assignData.success) {
+            setMessage(assignData.message || '派单失败')
+            setTimeout(() => setMessage(''), 3000)
+            setLoading(false)
+            return
+          }
+        }
+      }
+
       await fetch(`/api/admin/repairs/${selectedRepair.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(repairUpdate)
+        body: JSON.stringify({
+          status: repairUpdate.status,
+          adminRemark: repairUpdate.adminRemark
+        })
       })
       setMessage('状态更新成功！')
       setShowRepairModal(false)
@@ -175,7 +247,8 @@ function Admin({ user }) {
     setSelectedRepair(repair)
     setRepairUpdate({
       status: repair.status === 'pending' ? 'processing' : repair.status,
-      adminRemark: repair.admin_remark || ''
+      adminRemark: repair.admin_remark || '',
+      assignedMaintainerId: repair.assigned_to ? repair.assigned_to.toString() : ''
     })
     setShowRepairModal(true)
   }
@@ -210,6 +283,17 @@ function Admin({ user }) {
         {'★'.repeat(count)}{'☆'.repeat(max - count)}
       </span>
     )
+  }
+
+  const getDeviceTypeText = (type) => {
+    const types = {
+      computer: '电脑',
+      printer: '打印机',
+      projector: '投影仪',
+      network: '网络设备',
+      other: '其他设备'
+    }
+    return types[type] || type
   }
 
   const pendingCount = lostFoundItems.filter(i => i.status === 'pending').length
@@ -405,17 +489,19 @@ function Admin({ user }) {
               <div className="label">已完成</div>
             </div>
             <div className="stats-card">
-              <div className="number" style={{ color: '#6f42c1' }}>
-                {repairStats.avgRating > 0 ? repairStats.avgRating : '-'}
-              </div>
-              <div className="label">
-                平均评分 
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', marginBottom: '0.5rem' }}>
+                <span className="number" style={{ color: '#6f42c1', margin: 0 }}>
+                  {repairStats.avgRating > 0 ? repairStats.avgRating : '-'}
+                </span>
                 {repairStats.avgRating > 0 && (
-                  <span style={{ marginLeft: '0.25rem' }}>
+                  <span style={{ fontSize: '1.25rem' }}>
                     {renderStars(Math.round(repairStats.avgRating))}
                   </span>
                 )}
-                <span style={{ fontSize: '0.75rem', color: '#666', display: 'block' }}>
+              </div>
+              <div className="label" style={{ margin: 0 }}>
+                平均评分
+                <span style={{ fontSize: '0.75rem', color: '#666', display: 'block', marginTop: '0.25rem' }}>
                   ({repairStats.ratedCount} 条评价)
                 </span>
               </div>
@@ -487,7 +573,7 @@ function Admin({ user }) {
                           </div>
                           <p style={{ margin: '0.5rem 0', color: '#666' }}>{repair.description}</p>
                           <div className="list-item-meta">
-                            <span>🖥️ {repair.device_type}</span>
+                            <span>🖥️ {getDeviceTypeText(repair.device_type)}</span>
                             <span>📍 {repair.location}</span>
                             <span>👤 {repair.reporter_name}</span>
                             <span>📅 {new Date(repair.created_at).toLocaleString()}</span>
@@ -734,7 +820,21 @@ function Admin({ user }) {
               <div style={{ marginBottom: '1rem', padding: '1rem', background: '#f8f9fa', borderRadius: '4px' }}>
                 <p><strong>标题：</strong>{selectedRepair.title}</p>
                 <p><strong>描述：</strong>{selectedRepair.description}</p>
+                <p><strong>报修人：</strong>{selectedRepair.reporter_name}</p>
                 <p><strong>当前状态：</strong>{getStatusBadge(selectedRepair.status)}</p>
+                {selectedRepair.assigned_to_name && (
+                  <p><strong>已指派维修人员：</strong>{selectedRepair.assigned_to_name}</p>
+                )}
+                {selectedRepair.current_progress && selectedRepair.current_progress !== 'pending' && (
+                  <p><strong>当前进度：</strong>
+                    <span className={`status-badge status-${selectedRepair.current_progress}`}>
+                      {selectedRepair.current_progress === 'arrived' ? '已到达' : 
+                       selectedRepair.current_progress === 'repairing' ? '维修中' : 
+                       selectedRepair.current_progress === 'completed' ? '已完成' : 
+                       selectedRepair.current_progress === 'assigned' ? '已指派' : selectedRepair.current_progress}
+                    </span>
+                  </p>
+                )}
                 {selectedRepair.rating && (
                   <p>
                     <strong>学生评价：</strong>
@@ -744,12 +844,28 @@ function Admin({ user }) {
                 )}
               </div>
               <form onSubmit={handleUpdateRepair}>
+                {!selectedRepair.assigned_to && maintainers.length > 0 && (
+                  <div className="form-group">
+                    <label>指派维修人员</label>
+                    <select 
+                      value={repairUpdate.assignedMaintainerId}
+                      onChange={(e) => setRepairUpdate({...repairUpdate, assignedMaintainerId: e.target.value})}
+                    >
+                      <option value="">-- 请选择维修人员 --</option>
+                      {maintainers.map(m => (
+                        <option key={m.id} value={m.id}>{m.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
                 <div className="form-group">
                   <label>更新状态</label>
                   <select 
                     value={repairUpdate.status}
                     onChange={(e) => setRepairUpdate({...repairUpdate, status: e.target.value})}
                   >
+                    {!selectedRepair.assigned_to && <option value="pending">待处理</option>}
+                    <option value="assigned">已指派</option>
                     <option value="processing">处理中</option>
                     <option value="completed">已完成</option>
                     <option value="rejected">已拒绝</option>
