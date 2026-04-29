@@ -11,9 +11,53 @@ const db = new sqlite3.Database(dbPath, (err) => {
   }
 });
 
-function initializeDatabase() {
-  db.serialize(() => {
-    db.run(`
+function runQuery(sql, params = []) {
+  return new Promise((resolve, reject) => {
+    db.run(sql, params, function(err) {
+      if (err) reject(err);
+      else resolve({ lastID: this.lastID, changes: this.changes });
+    });
+  });
+}
+
+function columnExists(tableName, columnName) {
+  return new Promise((resolve, reject) => {
+    db.all(`PRAGMA table_info(${tableName})`, (err, rows) => {
+      if (err) {
+        reject(err);
+        return;
+      }
+      const exists = rows.some(row => row.name.toLowerCase() === columnName.toLowerCase());
+      resolve(exists);
+    });
+  });
+}
+
+async function addColumnIfNotExists(tableName, columnDef) {
+  const columnName = columnDef.split(' ')[0];
+  try {
+    const exists = await columnExists(tableName, columnName);
+    if (!exists) {
+      return new Promise((resolve, reject) => {
+        db.run(`ALTER TABLE ${tableName} ADD COLUMN ${columnDef}`, (err) => {
+          if (err) {
+            console.error(`添加 ${tableName}.${columnName} 字段失败:`, err.message);
+            reject(err);
+          } else {
+            console.log(`已添加字段: ${tableName}.${columnName}`);
+            resolve();
+          }
+        });
+      });
+    }
+  } catch (err) {
+    console.error(`检查字段 ${tableName}.${columnName} 失败:`, err.message);
+  }
+}
+
+async function initializeDatabase() {
+  try {
+    await runQuery(`
       CREATE TABLE IF NOT EXISTS users (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         username TEXT UNIQUE NOT NULL,
@@ -21,11 +65,10 @@ function initializeDatabase() {
         name TEXT NOT NULL,
         role TEXT NOT NULL DEFAULT 'student'
       )
-    `, (err) => {
-      if (err) console.error('创建 users 表失败:', err.message);
-    });
+    `);
+    console.log('users 表已准备就绪');
 
-    db.run(`
+    await runQuery(`
       CREATE TABLE IF NOT EXISTS lost_found (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         title TEXT NOT NULL,
@@ -39,11 +82,10 @@ function initializeDatabase() {
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
         FOREIGN KEY (author_id) REFERENCES users(id)
       )
-    `, (err) => {
-      if (err) console.error('创建 lost_found 表失败:', err.message);
-    });
+    `);
+    console.log('lost_found 表已准备就绪');
 
-    db.run(`
+    await runQuery(`
       CREATE TABLE IF NOT EXISTS activities (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         title TEXT NOT NULL,
@@ -57,11 +99,10 @@ function initializeDatabase() {
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
         FOREIGN KEY (created_by) REFERENCES users(id)
       )
-    `, (err) => {
-      if (err) console.error('创建 activities 表失败:', err.message);
-    });
+    `);
+    console.log('activities 表已准备就绪');
 
-    db.run(`
+    await runQuery(`
       CREATE TABLE IF NOT EXISTS activity_registrations (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         activity_id INTEGER NOT NULL,
@@ -75,27 +116,14 @@ function initializeDatabase() {
         FOREIGN KEY (student_id) REFERENCES users(id),
         UNIQUE(activity_id, student_id)
       )
-    `, (err) => {
-      if (err) console.error('创建 activity_registrations 表失败:', err.message);
-    });
-    
-    db.run('ALTER TABLE activity_registrations ADD COLUMN checkin_code TEXT UNIQUE', (err) => {
-      if (err && !err.message.includes('duplicate column name')) {
-        console.error('添加 checkin_code 字段失败:', err.message);
-      }
-    });
-    db.run('ALTER TABLE activity_registrations ADD COLUMN is_checked_in INTEGER DEFAULT 0', (err) => {
-      if (err && !err.message.includes('duplicate column name')) {
-        console.error('添加 is_checked_in 字段失败:', err.message);
-      }
-    });
-    db.run('ALTER TABLE activity_registrations ADD COLUMN checked_in_at DATETIME', (err) => {
-      if (err && !err.message.includes('duplicate column name')) {
-        console.error('添加 checked_in_at 字段失败:', err.message);
-      }
-    });
+    `);
+    console.log('activity_registrations 表已准备就绪');
 
-    db.run(`
+    await addColumnIfNotExists('activity_registrations', 'checkin_code TEXT UNIQUE');
+    await addColumnIfNotExists('activity_registrations', 'is_checked_in INTEGER DEFAULT 0');
+    await addColumnIfNotExists('activity_registrations', 'checked_in_at DATETIME');
+
+    await runQuery(`
       CREATE TABLE IF NOT EXISTS repairs (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         title TEXT NOT NULL,
@@ -118,47 +146,18 @@ function initializeDatabase() {
         FOREIGN KEY (reporter_id) REFERENCES users(id),
         FOREIGN KEY (assigned_to) REFERENCES users(id)
       )
-    `, (err) => {
-      if (err) console.error('创建 repairs 表失败:', err.message);
-    });
-    
-    db.run('ALTER TABLE repairs ADD COLUMN rating INTEGER', (err) => {
-      if (err && !err.message.includes('duplicate column name')) {
-        console.error('添加 rating 字段失败:', err.message);
-      }
-    });
-    db.run('ALTER TABLE repairs ADD COLUMN comment TEXT', (err) => {
-      if (err && !err.message.includes('duplicate column name')) {
-        console.error('添加 comment 字段失败:', err.message);
-      }
-    });
-    db.run('ALTER TABLE repairs ADD COLUMN rated_at DATETIME', (err) => {
-      if (err && !err.message.includes('duplicate column name')) {
-        console.error('添加 rated_at 字段失败:', err.message);
-      }
-    });
-    db.run('ALTER TABLE repairs ADD COLUMN assigned_to INTEGER', (err) => {
-      if (err && !err.message.includes('duplicate column name')) {
-        console.error('添加 assigned_to 字段失败:', err.message);
-      }
-    });
-    db.run('ALTER TABLE repairs ADD COLUMN assigned_to_name TEXT', (err) => {
-      if (err && !err.message.includes('duplicate column name')) {
-        console.error('添加 assigned_to_name 字段失败:', err.message);
-      }
-    });
-    db.run('ALTER TABLE repairs ADD COLUMN current_progress TEXT DEFAULT "pending"', (err) => {
-      if (err && !err.message.includes('duplicate column name')) {
-        console.error('添加 current_progress 字段失败:', err.message);
-      }
-    });
-    db.run('ALTER TABLE repairs ADD COLUMN progress_updated_at DATETIME', (err) => {
-      if (err && !err.message.includes('duplicate column name')) {
-        console.error('添加 progress_updated_at 字段失败:', err.message);
-      }
-    });
+    `);
+    console.log('repairs 表已准备就绪');
 
-    db.run(`
+    await addColumnIfNotExists('repairs', 'rating INTEGER');
+    await addColumnIfNotExists('repairs', 'comment TEXT');
+    await addColumnIfNotExists('repairs', 'rated_at DATETIME');
+    await addColumnIfNotExists('repairs', 'assigned_to INTEGER');
+    await addColumnIfNotExists('repairs', 'assigned_to_name TEXT');
+    await addColumnIfNotExists('repairs', 'current_progress TEXT DEFAULT "pending"');
+    await addColumnIfNotExists('repairs', 'progress_updated_at DATETIME');
+
+    await runQuery(`
       CREATE TABLE IF NOT EXISTS repair_progress (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         repair_id INTEGER NOT NULL,
@@ -170,44 +169,54 @@ function initializeDatabase() {
         FOREIGN KEY (repair_id) REFERENCES repairs(id),
         FOREIGN KEY (updated_by) REFERENCES users(id)
       )
-    `, (err) => {
-      if (err) console.error('创建 repair_progress 表失败:', err.message);
-    });
+    `);
+    console.log('repair_progress 表已准备就绪');
 
-    const insertUser = (username, password, name, role) => {
-      db.get('SELECT id FROM users WHERE username = ?', [username], (err, row) => {
-        if (err) {
-          console.error('检查用户失败:', err.message);
-          return;
-        }
-        if (!row) {
-          db.run(
-            'INSERT INTO users (username, password, name, role) VALUES (?, ?, ?, ?)',
-            [username, password, name, role],
-            (err) => {
-              if (err) {
-                console.error(`插入用户 ${username} 失败:`, err.message);
-              } else {
-                console.log(`用户 ${username} 已创建`);
+    const insertUser = async (username, password, name, role) => {
+      return new Promise((resolve, reject) => {
+        db.get('SELECT id FROM users WHERE username = ?', [username], (err, row) => {
+          if (err) {
+            console.error('检查用户失败:', err.message);
+            reject(err);
+            return;
+          }
+          if (!row) {
+            db.run(
+              'INSERT INTO users (username, password, name, role) VALUES (?, ?, ?, ?)',
+              [username, password, name, role],
+              (err) => {
+                if (err) {
+                  console.error(`插入用户 ${username} 失败:`, err.message);
+                  reject(err);
+                } else {
+                  console.log(`用户 ${username} 已创建`);
+                  resolve();
+                }
               }
-            }
-          );
-        }
+            );
+          } else {
+            resolve();
+          }
+        });
       });
     };
 
-    insertUser('admin', 'admin123', '管理员', 'admin');
-    insertUser('student1', '123456', '张三', 'student');
-    insertUser('student2', '123456', '李四', 'student');
-    insertUser('repair1', '123456', '王维修', 'maintainer');
-    insertUser('repair2', '123456', '李修理', 'maintainer');
+    await insertUser('admin', 'admin123', '管理员', 'admin');
+    await insertUser('student1', '123456', '张三', 'student');
+    await insertUser('student2', '123456', '李四', 'student');
+    await insertUser('repair1', '123456', '王维修', 'maintainer');
+    await insertUser('repair2', '123456', '李修理', 'maintainer');
 
     console.log('数据库表初始化完成');
     console.log('测试账号:');
     console.log('  管理员: admin / admin123');
     console.log('  学生: student1 / 123456');
     console.log('  学生: student2 / 123456');
-  });
+    console.log('  维修人员: repair1 / 123456');
+    console.log('  维修人员: repair2 / 123456');
+  } catch (err) {
+    console.error('数据库初始化失败:', err.message);
+  }
 }
 
 module.exports = db;

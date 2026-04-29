@@ -52,7 +52,7 @@ function Admin({ user }) {
       window.sseSourceAdmin.close()
     }
 
-    const sseUrl = `http://localhost:3001/api/sse/${user.id}`
+    const sseUrl = `/api/sse/${user.id}`
     const eventSource = new EventSource(sseUrl)
     window.sseSourceAdmin = eventSource
 

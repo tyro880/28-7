@@ -29,7 +29,7 @@ function Maintainer({ user }) {
       window.sseSource.close()
     }
 
-    const sseUrl = `http://localhost:3001/api/sse/${user.id}`
+    const sseUrl = `/api/sse/${user.id}`
     const eventSource = new EventSource(sseUrl)
     window.sseSource = eventSource
 
@@ -80,7 +80,7 @@ function Maintainer({ user }) {
 
   const fetchRepairs = async () => {
     try {
-      const response = await fetch(`/api/maintainer/repairs?maintainerId=${user.id}`)
+      const response = await fetch(`/api/maintainer/repairs/${user.id}`)
       const data = await response.json()
       setRepairs(data)
     } catch (err) {

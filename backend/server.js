@@ -153,12 +153,25 @@ app.get('/api/activities', async (req, res) => {
 app.post('/api/activities', async (req, res) => {
   const { title, description, location, startTime, endTime, maxParticipants, createdBy } = req.body;
   try {
+    const now = new Date();
+    const startDate = new Date(startTime);
+    const endDate = new Date(endTime);
+    
+    if (startDate <= now) {
+      return res.json({ success: false, message: '活动开始时间必须大于当前时间' });
+    }
+    
+    if (endDate <= startDate) {
+      return res.json({ success: false, message: '活动结束时间必须大于开始时间' });
+    }
+    
     const result = await runQuery(`
       INSERT INTO activities (title, description, location, start_time, end_time, max_participants, created_by)
       VALUES (?, ?, ?, ?, ?, ?, ?)
     `, [title, description, location, startTime, endTime, maxParticipants, createdBy]);
     res.json({ success: true, id: result.lastID });
   } catch (err) {
+    console.error('发布活动失败:', err);
     res.json({ success: false, message: '发布失败' });
   }
 });
@@ -175,6 +188,12 @@ app.post('/api/activities/:id/register', async (req, res) => {
     const activity = await getQuery('SELECT * FROM activities WHERE id = ?', [id]);
     if (!activity) {
       return res.json({ success: false, message: '活动不存在' });
+    }
+    
+    const now = new Date();
+    const endDate = new Date(activity.end_time);
+    if (now > endDate) {
+      return res.json({ success: false, message: '活动已结束，无法报名' });
     }
     
     if (activity.current_participants >= activity.max_participants) {
@@ -537,8 +556,8 @@ app.put('/api/admin/repairs/:id/assign', async (req, res) => {
   }
 });
 
-app.get('/api/maintainer/repairs', async (req, res) => {
-  const { maintainerId } = req.query;
+app.get('/api/maintainer/repairs/:maintainerId', async (req, res) => {
+  const { maintainerId } = req.params;
   
   try {
     if (!maintainerId) {
