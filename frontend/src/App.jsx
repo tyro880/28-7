@@ -4,6 +4,7 @@ import Login from './pages/Login'
 import LostFound from './pages/LostFound'
 import Activities from './pages/Activities'
 import Repairs from './pages/Repairs'
+import Errands from './pages/Errands'
 import Admin from './pages/Admin'
 import Maintainer from './pages/Maintainer'
 
@@ -38,6 +39,7 @@ function App() {
           <NavLink to="/lost-found">失物招领</NavLink>
           <NavLink to="/activities">活动报名</NavLink>
           <NavLink to="/repairs">设备报修</NavLink>
+          <NavLink to="/errands">校园跑腿</NavLink>
         </>
       )
     } else if (user.role === 'maintainer') {
@@ -87,6 +89,9 @@ function App() {
             } />
             <Route path="/repairs" element={
               user.role === 'student' ? <Repairs user={user} /> : <Navigate to={getDefaultRoute()} replace />
+            } />
+            <Route path="/errands" element={
+              user.role === 'student' ? <Errands user={user} /> : <Navigate to={getDefaultRoute()} replace />
             } />
             <Route path="/admin" element={
               user.role === 'admin' ? <Admin user={user} /> : <Navigate to={getDefaultRoute()} replace />

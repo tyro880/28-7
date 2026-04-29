@@ -8,12 +8,25 @@ function Admin({ user }) {
   const [repairStats, setRepairStats] = useState({ byStatus: [], total: 0, avgRating: 0, ratedCount: 0 })
   const [recentRatings, setRecentRatings] = useState([])
   const [maintainers, setMaintainers] = useState([])
+  const [errands, setErrands] = useState([])
+  const [errandStats, setErrandStats] = useState({
+    byStatus: [],
+    statusMap: {},
+    total: 0,
+    totalReward: 0,
+    todayCount: 0,
+    todayCompleted: 0,
+    timeoutCount: 0,
+    timeoutErrands: []
+  })
   const [showActivityModal, setShowActivityModal] = useState(false)
   const [showRepairModal, setShowRepairModal] = useState(false)
   const [showActivityDetailModal, setShowActivityDetailModal] = useState(false)
+  const [showErrandDetailModal, setShowErrandDetailModal] = useState(false)
   const [selectedActivity, setSelectedActivity] = useState(null)
   const [selectedActivityRegistrations, setSelectedActivityRegistrations] = useState([])
   const [selectedRepair, setSelectedRepair] = useState(null)
+  const [selectedErrand, setSelectedErrand] = useState(null)
   const [message, setMessage] = useState('')
   const [loading, setLoading] = useState(false)
 
@@ -39,6 +52,8 @@ function Admin({ user }) {
     fetchRepairStats()
     fetchRecentRatings()
     fetchMaintainers()
+    fetchErrands()
+    fetchErrandStats()
     setupSSE()
     return () => {
       if (window.sseSourceAdmin) {
@@ -142,6 +157,26 @@ function Admin({ user }) {
       setSelectedActivityRegistrations(data)
     } catch (err) {
       console.error('获取活动报名列表失败:', err)
+    }
+  }
+
+  const fetchErrands = async () => {
+    try {
+      const response = await fetch('/api/admin/errands')
+      const data = await response.json()
+      setErrands(data)
+    } catch (err) {
+      console.error('获取跑腿列表失败:', err)
+    }
+  }
+
+  const fetchErrandStats = async () => {
+    try {
+      const response = await fetch('/api/admin/errands/stats')
+      const data = await response.json()
+      setErrandStats(data)
+    } catch (err) {
+      console.error('获取跑腿统计失败:', err)
     }
   }
 
@@ -296,6 +331,40 @@ function Admin({ user }) {
     return types[type] || type
   }
 
+  const getErrandTypeText = (type) => {
+    const types = {
+      express: '取快递',
+      food: '带饭',
+      other: '其他'
+    }
+    return types[type] || type
+  }
+
+  const getErrandTypeIcon = (type) => {
+    const icons = {
+      express: '📦',
+      food: '🍜',
+      other: '📍'
+    }
+    return icons[type] || '📍'
+  }
+
+  const getErrandStatusBadge = (status) => {
+    const statusMap = {
+      pending: { text: '待接单', class: 'status-pending' },
+      accepted: { text: '进行中', class: 'status-processing' },
+      completed: { text: '已完成', class: 'status-completed' },
+      cancelled: { text: '已取消', class: 'status-rejected' }
+    }
+    const s = statusMap[status] || { text: status, class: '' }
+    return <span className={`status-badge ${s.class}`}>{s.text}</span>
+  }
+
+  const openErrandDetail = (errand) => {
+    setSelectedErrand(errand)
+    setShowErrandDetailModal(true)
+  }
+
   const pendingCount = lostFoundItems.filter(i => i.status === 'pending').length
 
   const checkedInCount = selectedActivityRegistrations.filter(r => r.is_checked_in).length
@@ -323,6 +392,12 @@ function Admin({ user }) {
           onClick={() => setActiveSection('repairs')}
         >
           报修管理
+        </div>
+        <div 
+          className={`tab ${activeSection === 'errands' ? 'active' : ''}`}
+          onClick={() => { setActiveSection('errands'); fetchErrands(); fetchErrandStats(); }}
+        >
+          跑腿管理 {errandStats.timeoutCount > 0 && <span style={{ color: '#dc3545' }}>({errandStats.timeoutCount}超时)</span>}
         </div>
       </div>
 
@@ -617,6 +692,142 @@ function Admin({ user }) {
         </div>
       )}
 
+      {activeSection === 'errands' && (
+        <div>
+          <div className="grid grid-4" style={{ marginBottom: '1.5rem' }}>
+            <div className="stats-card">
+              <div className="number">{errandStats.total}</div>
+              <div className="label">总任务数</div>
+            </div>
+            <div className="stats-card">
+              <div className="number" style={{ color: '#28a745' }}>
+                {errandStats.statusMap?.completed || 0}
+              </div>
+              <div className="label">已完成</div>
+            </div>
+            <div className="stats-card">
+              <div className="number" style={{ color: '#ffc107' }}>
+                {(errandStats.statusMap?.pending || 0) + (errandStats.statusMap?.accepted || 0)}
+              </div>
+              <div className="label">进行中</div>
+            </div>
+            <div className="stats-card">
+              <div className="number" style={{ color: '#28a745' }}>
+                ¥{errandStats.totalReward}
+              </div>
+              <div className="label">总赏金</div>
+            </div>
+          </div>
+
+          <div className="grid grid-4" style={{ marginBottom: '1.5rem' }}>
+            <div className="stats-card" style={{ background: '#e7f3ff' }}>
+              <div className="number" style={{ color: '#007bff' }}>{errandStats.todayCount}</div>
+              <div className="label">今日发布</div>
+            </div>
+            <div className="stats-card" style={{ background: '#d4edda' }}>
+              <div className="number" style={{ color: '#28a745' }}>{errandStats.todayCompleted}</div>
+              <div className="label">今日完成</div>
+            </div>
+            <div className="stats-card" style={{ background: '#f8d7da' }}>
+              <div className="number" style={{ color: '#dc3545' }}>{errandStats.timeoutCount}</div>
+              <div className="label">超时任务</div>
+            </div>
+            <div className="stats-card" style={{ background: '#fff3cd' }}>
+              <div className="number" style={{ color: '#856404' }}>{errandStats.statusMap?.cancelled || 0}</div>
+              <div className="label">已取消</div>
+            </div>
+          </div>
+
+          {errandStats.timeoutErrands && errandStats.timeoutErrands.length > 0 && (
+            <div className="card" style={{ marginBottom: '1.5rem', borderLeft: '4px solid #dc3545' }}>
+              <div className="card-header" style={{ background: '#fff5f5' }}>
+                <h3 style={{ color: '#dc3545', margin: 0 }}>⚠️ 超时未完成的任务 ({errandStats.timeoutErrands.length})</h3>
+              </div>
+              <div className="card-body">
+                <div>
+                  {errandStats.timeoutErrands.map(errand => (
+                    <div key={errand.id} className="list-item" style={{ background: '#fff5f5', cursor: 'pointer' }} onClick={() => openErrandDetail(errand)}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                        <div style={{ flex: 1 }}>
+                          <div className="list-item-title">
+                            {getErrandTypeIcon(errand.type)} {errand.title}
+                            {' '}{getErrandStatusBadge(errand.status)}
+                            <span style={{ marginLeft: '0.5rem', color: '#28a745', fontWeight: 'bold' }}>¥{errand.reward}</span>
+                          </div>
+                          <div className="list-item-meta">
+                            <span>👤 发布者：{errand.publisher_name}</span>
+                            {errand.accepter_name && <span>🤝 接单者：{errand.accepter_name}</span>}
+                            <span>📅 发布时间：{new Date(errand.created_at).toLocaleString()}</span>
+                            <span style={{ color: '#dc3545' }}>⏰ 已超时 {errand.timeout_hours} 小时</span>
+                          </div>
+                        </div>
+                        <button 
+                          className="btn btn-info btn-sm"
+                          onClick={(e) => { e.stopPropagation(); openErrandDetail(errand); }}
+                        >
+                          查看详情
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div className="card">
+            <div className="card-header">
+              <h3>全部跑腿任务</h3>
+              <button 
+                className="btn btn-primary btn-sm" 
+                onClick={() => { fetchErrands(); fetchErrandStats(); }}
+              >
+                刷新
+              </button>
+            </div>
+            <div className="card-body">
+              {errands.length === 0 ? (
+                <div className="empty-state">
+                  <p>暂无跑腿任务</p>
+                </div>
+              ) : (
+                <div>
+                  {errands.map(errand => (
+                    <div key={errand.id} className="list-item" style={{ cursor: 'pointer' }} onClick={() => openErrandDetail(errand)}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                        <div style={{ flex: 1 }}>
+                          <div className="list-item-title">
+                            {getErrandTypeIcon(errand.type)} {errand.title}
+                            {' '}{getErrandStatusBadge(errand.status)}
+                            <span style={{ marginLeft: '0.5rem', color: '#28a745', fontWeight: 'bold', fontSize: '1.1rem' }}>
+                              ¥{errand.reward}
+                            </span>
+                          </div>
+                          <p style={{ margin: '0.5rem 0', color: '#666' }}>{errand.description}</p>
+                          <div className="list-item-meta">
+                            <span>📤 取货：{errand.pick_up_location}</span>
+                            <span>📥 送货：{errand.delivery_location}</span>
+                            <span>👤 发布者：{errand.publisher_name}</span>
+                            {errand.accepter_name && <span>🤝 接单者：{errand.accepter_name}</span>}
+                            <span>📅 {new Date(errand.created_at).toLocaleString()}</span>
+                          </div>
+                        </div>
+                        <button 
+                          className="btn btn-info btn-sm"
+                          onClick={(e) => { e.stopPropagation(); openErrandDetail(errand); }}
+                        >
+                          详情
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {showActivityModal && (
         <div className="modal-overlay" onClick={() => setShowActivityModal(false)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
@@ -884,6 +1095,97 @@ function Admin({ user }) {
                   {loading ? '更新中...' : '确认更新'}
                 </button>
               </form>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showErrandDetailModal && selectedErrand && (
+        <div className="modal-overlay" onClick={() => setShowErrandDetailModal(false)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3>任务详情</h3>
+              <button className="modal-close" onClick={() => setShowErrandDetailModal(false)}>&times;</button>
+            </div>
+            <div className="modal-body">
+              <div style={{ marginBottom: '1rem', padding: '1rem', background: '#f8f9fa', borderRadius: '4px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
+                  <h4 style={{ margin: 0 }}>
+                    {getErrandTypeIcon(selectedErrand.type)} {selectedErrand.title}
+                  </h4>
+                  <div>
+                    {getErrandStatusBadge(selectedErrand.status)}
+                    <span style={{ 
+                      marginLeft: '0.5rem', 
+                      color: '#28a745', 
+                      fontWeight: 'bold',
+                      fontSize: '1.25rem'
+                    }}>
+                      ¥{selectedErrand.reward}
+                    </span>
+                  </div>
+                </div>
+                <p style={{ margin: '0.5rem 0', color: '#666' }}>{selectedErrand.description}</p>
+              </div>
+
+              <div className="form-group">
+                <label>任务类型</label>
+                <div>{getErrandTypeText(selectedErrand.type)}</div>
+              </div>
+              <div className="form-group">
+                <label>取货地址</label>
+                <div>📍 {selectedErrand.pick_up_location}</div>
+              </div>
+              <div className="form-group">
+                <label>送货地址</label>
+                <div>📥 {selectedErrand.delivery_location}</div>
+              </div>
+              <div className="form-group">
+                <label>发布者</label>
+                <div>👤 {selectedErrand.publisher_name}</div>
+              </div>
+              <div className="form-group">
+                <label>联系方式</label>
+                <div style={{ fontWeight: 'bold', color: '#dc3545' }}>
+                  📞 {selectedErrand.contact}
+                </div>
+              </div>
+              <div className="form-group">
+                <label>发布时间</label>
+                <div>📅 {new Date(selectedErrand.created_at).toLocaleString()}</div>
+              </div>
+
+              {selectedErrand.status === 'accepted' && (
+                <>
+                  <div className="form-group">
+                    <label>接单者</label>
+                    <div>🤝 {selectedErrand.accepter_name}</div>
+                  </div>
+                  <div className="form-group">
+                    <label>接单时间</label>
+                    <div>⏰ {new Date(selectedErrand.accepted_at).toLocaleString()}</div>
+                  </div>
+                </>
+              )}
+
+              {selectedErrand.status === 'completed' && (
+                <div className="form-group">
+                  <label>完成时间</label>
+                  <div>✅ {new Date(selectedErrand.completed_at).toLocaleString()}</div>
+                </div>
+              )}
+
+              <div className="form-group">
+                <label>超时设置</label>
+                <div>⏱️ {selectedErrand.timeout_hours} 小时</div>
+              </div>
+
+              {selectedErrand.publisher_remark && (
+                <div className="form-group">
+                  <label>备注</label>
+                  <div>{selectedErrand.publisher_remark}</div>
+                </div>
+              )}
             </div>
           </div>
         </div>

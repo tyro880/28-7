@@ -172,6 +172,33 @@ async function initializeDatabase() {
     `);
     console.log('repair_progress 表已准备就绪');
 
+    await runQuery(`
+      CREATE TABLE IF NOT EXISTS errands (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        title TEXT NOT NULL,
+        description TEXT NOT NULL,
+        type TEXT NOT NULL DEFAULT 'other',
+        pick_up_location TEXT NOT NULL,
+        delivery_location TEXT NOT NULL,
+        reward REAL NOT NULL DEFAULT 0,
+        contact TEXT NOT NULL,
+        publisher_id INTEGER NOT NULL,
+        publisher_name TEXT NOT NULL,
+        accepter_id INTEGER,
+        accepter_name TEXT,
+        status TEXT NOT NULL DEFAULT 'pending',
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        accepted_at DATETIME,
+        completed_at DATETIME,
+        timeout_hours INTEGER DEFAULT 24,
+        publisher_remark TEXT,
+        accepter_remark TEXT,
+        FOREIGN KEY (publisher_id) REFERENCES users(id),
+        FOREIGN KEY (accepter_id) REFERENCES users(id)
+      )
+    `);
+    console.log('errands 表已准备就绪');
+
     const insertUser = async (username, password, name, role) => {
       return new Promise((resolve, reject) => {
         db.get('SELECT id FROM users WHERE username = ?', [username], (err, row) => {

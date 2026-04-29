@@ -676,6 +676,376 @@ app.get('/api/repairs/:id/progress', async (req, res) => {
   }
 });
 
+app.get('/api/errands', async (req, res) => {
+  try {
+    const errands = await allQuery(`
+      SELECT * FROM errands 
+      WHERE status = 'pending' 
+      ORDER BY created_at DESC
+    `);
+    res.json(errands);
+  } catch (err) {
+    console.error('获取跑腿列表失败:', err);
+    res.json([]);
+  }
+});
+
+app.get('/api/errands/:id', async (req, res) => {
+  const { id } = req.params;
+  try {
+    const errand = await getQuery('SELECT * FROM errands WHERE id = ?', [id]);
+    if (!errand) {
+      return res.json({ success: false, message: '任务不存在' });
+    }
+    res.json(errand);
+  } catch (err) {
+    console.error('获取任务详情失败:', err);
+    res.json({ success: false, message: '获取失败' });
+  }
+});
+
+app.post('/api/errands', async (req, res) => {
+  const {
+    title, description, type, pickUpLocation, deliveryLocation,
+    reward, contact, publisherId, publisherName, timeoutHours
+  } = req.body;
+
+  try {
+    if (reward < 0) {
+      return res.json({ success: false, message: '赏金不能为负数' });
+    }
+
+    const result = await runQuery(`
+      INSERT INTO errands (
+        title, description, type, pick_up_location, delivery_location,
+        reward, contact, publisher_id, publisher_name, timeout_hours
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `, [
+      title, description, type || 'other', pickUpLocation, deliveryLocation,
+      reward, contact, publisherId, publisherName, timeoutHours || 24
+    ]);
+
+    const newErrand = await getQuery('SELECT * FROM errands WHERE id = ?', [result.lastID]);
+
+    sseClients.forEach((clients, userId) => {
+      clients.forEach((res) => {
+        try {
+          res.write(`data: ${JSON.stringify({
+            type: 'new_errand',
+            errand: newErrand,
+            message: `新跑腿任务：${title}`
+          })}\n\n`);
+        } catch (err) {
+          console.error('SSE推送新任务失败:', err);
+        }
+      });
+    });
+
+    res.json({ success: true, id: result.lastID, errand: newErrand });
+  } catch (err) {
+    console.error('发布跑腿失败:', err);
+    res.json({ success: false, message: '发布失败' });
+  }
+});
+
+app.put('/api/errands/:id/accept', async (req, res) => {
+  const { id } = req.params;
+  const { accepterId, accepterName } = req.body;
+
+  try {
+    const errand = await getQuery('SELECT * FROM errands WHERE id = ?', [id]);
+    
+    if (!errand) {
+      return res.json({ success: false, message: '任务不存在' });
+    }
+
+    if (errand.status !== 'pending') {
+      return res.json({ success: false, message: '该任务已被接单或已完成' });
+    }
+
+    if (errand.publisher_id === parseInt(accepterId)) {
+      return res.json({ success: false, message: '不能接自己发布的任务' });
+    }
+
+    await runQuery(`
+      UPDATE errands 
+      SET status = 'accepted', accepter_id = ?, accepter_name = ?, accepted_at = datetime('now')
+      WHERE id = ?
+    `, [accepterId, accepterName, id]);
+
+    const updatedErrand = await getQuery('SELECT * FROM errands WHERE id = ?', [id]);
+
+    broadcastToUser(errand.publisher_id, {
+      type: 'errand_accepted',
+      errandId: id,
+      errand: updatedErrand,
+      message: `您的跑腿任务「${errand.title}」已被 ${accepterName} 接单`
+    });
+
+    broadcastToUser(accepterId, {
+      type: 'errand_accepted_self',
+      errandId: id,
+      errand: updatedErrand,
+      message: `您已成功接单：${errand.title}`
+    });
+
+    sseClients.forEach((clients, userId) => {
+      if (userId !== errand.publisher_id && userId !== parseInt(accepterId)) {
+        clients.forEach((res) => {
+          try {
+            res.write(`data: ${JSON.stringify({
+              type: 'errand_taken',
+              errandId: id,
+              message: `任务「${errand.title}」已被接单`
+            })}\n\n`);
+          } catch (err) {
+            console.error('SSE推送任务已接单失败:', err);
+          }
+        });
+      }
+    });
+
+    res.json({ success: true, errand: updatedErrand });
+  } catch (err) {
+    console.error('接单失败:', err);
+    res.json({ success: false, message: '接单失败' });
+  }
+});
+
+app.put('/api/errands/:id/cancel', async (req, res) => {
+  const { id } = req.params;
+  const { userId, reason } = req.body;
+
+  try {
+    const errand = await getQuery('SELECT * FROM errands WHERE id = ?', [id]);
+    
+    if (!errand) {
+      return res.json({ success: false, message: '任务不存在' });
+    }
+
+    if (errand.status === 'completed' || errand.status === 'cancelled') {
+      return res.json({ success: false, message: '该任务已完成或已取消' });
+    }
+
+    if (errand.publisher_id !== parseInt(userId) && errand.accepter_id !== parseInt(userId)) {
+      return res.json({ success: false, message: '您没有权限取消此任务' });
+    }
+
+    const isPublisher = errand.publisher_id === parseInt(userId);
+
+    await runQuery(`
+      UPDATE errands 
+      SET status = 'cancelled', publisher_remark = ?
+      WHERE id = ?
+    `, [reason || (isPublisher ? '发布者取消任务' : '接单者取消任务'), id]);
+
+    const updatedErrand = await getQuery('SELECT * FROM errands WHERE id = ?', [id]);
+
+    if (isPublisher && errand.accepter_id) {
+      broadcastToUser(errand.accepter_id, {
+        type: 'errand_cancelled',
+        errandId: id,
+        errand: updatedErrand,
+        message: `您接的任务「${errand.title}」已被发布者取消`
+      });
+    } else if (!isPublisher) {
+      broadcastToUser(errand.publisher_id, {
+        type: 'errand_cancelled',
+        errandId: id,
+        errand: updatedErrand,
+        message: `您发布的任务「${errand.title}」已被接单者取消`
+      });
+    }
+
+    res.json({ success: true, errand: updatedErrand });
+  } catch (err) {
+    console.error('取消任务失败:', err);
+    res.json({ success: false, message: '取消失败' });
+  }
+});
+
+app.put('/api/errands/:id/complete', async (req, res) => {
+  const { id } = req.params;
+  const { userId } = req.body;
+
+  try {
+    const errand = await getQuery('SELECT * FROM errands WHERE id = ?', [id]);
+    
+    if (!errand) {
+      return res.json({ success: false, message: '任务不存在' });
+    }
+
+    if (errand.status !== 'accepted') {
+      return res.json({ success: false, message: '只有已接单的任务才能确认完成' });
+    }
+
+    if (errand.publisher_id !== parseInt(userId)) {
+      return res.json({ success: false, message: '只有发布者才能确认完成' });
+    }
+
+    await runQuery(`
+      UPDATE errands 
+      SET status = 'completed', completed_at = datetime('now')
+      WHERE id = ?
+    `, [id]);
+
+    const updatedErrand = await getQuery('SELECT * FROM errands WHERE id = ?', [id]);
+
+    if (errand.accepter_id) {
+      broadcastToUser(errand.accepter_id, {
+        type: 'errand_completed',
+        errandId: id,
+        errand: updatedErrand,
+        message: `您接的任务「${errand.title}」已确认完成，赏金 ${errand.reward} 元已结算`
+      });
+    }
+
+    broadcastToUser(errand.publisher_id, {
+      type: 'errand_completed_self',
+      errandId: id,
+      errand: updatedErrand,
+      message: `任务「${errand.title}」已确认完成`
+    });
+
+    res.json({ success: true, errand: updatedErrand, message: '赏金已自动结算' });
+  } catch (err) {
+    console.error('确认完成失败:', err);
+    res.json({ success: false, message: '确认完成失败' });
+  }
+});
+
+app.get('/api/students/:id/errands/published', async (req, res) => {
+  const { id } = req.params;
+  try {
+    const errands = await allQuery(`
+      SELECT * FROM errands 
+      WHERE publisher_id = ?
+      ORDER BY created_at DESC
+    `, [id]);
+    res.json(errands);
+  } catch (err) {
+    console.error('获取发布的任务失败:', err);
+    res.json([]);
+  }
+});
+
+app.get('/api/students/:id/errands/accepted', async (req, res) => {
+  const { id } = req.params;
+  try {
+    const errands = await allQuery(`
+      SELECT * FROM errands 
+      WHERE accepter_id = ?
+      ORDER BY accepted_at DESC
+    `, [id]);
+    res.json(errands);
+  } catch (err) {
+    console.error('获取接的任务失败:', err);
+    res.json([]);
+  }
+});
+
+app.get('/api/admin/errands', async (req, res) => {
+  try {
+    const errands = await allQuery(`
+      SELECT * FROM errands 
+      ORDER BY created_at DESC
+    `);
+    res.json(errands);
+  } catch (err) {
+    console.error('获取跑腿列表失败:', err);
+    res.json([]);
+  }
+});
+
+app.get('/api/admin/errands/stats', async (req, res) => {
+  try {
+    const byStatus = await allQuery(`
+      SELECT status, COUNT(*) as count
+      FROM errands
+      GROUP BY status
+    `);
+
+    const total = await getQuery('SELECT COUNT(*) as count FROM errands');
+    
+    const totalReward = await getQuery(`
+      SELECT SUM(reward) as total 
+      FROM errands 
+      WHERE status = 'completed'
+    `);
+
+    const todayCount = await getQuery(`
+      SELECT COUNT(*) as count 
+      FROM errands 
+      WHERE date(created_at) = date('now')
+    `);
+
+    const todayCompleted = await getQuery(`
+      SELECT COUNT(*) as count 
+      FROM errands 
+      WHERE status = 'completed' AND date(completed_at) = date('now')
+    `);
+
+    const timeoutErrands = await allQuery(`
+      SELECT * FROM errands
+      WHERE status IN ('pending', 'accepted')
+      AND (
+        (status = 'pending' AND datetime(created_at, '+' || timeout_hours || ' hours') < datetime('now'))
+        OR
+        (status = 'accepted' AND datetime(accepted_at, '+' || timeout_hours || ' hours') < datetime('now'))
+      )
+      ORDER BY created_at DESC
+    `);
+
+    const statusMap = {};
+    byStatus.forEach(s => {
+      statusMap[s.status] = s.count;
+    });
+
+    res.json({
+      byStatus,
+      statusMap,
+      total: total ? total.count : 0,
+      totalReward: totalReward && totalReward.total ? totalReward.total : 0,
+      todayCount: todayCount ? todayCount.count : 0,
+      todayCompleted: todayCompleted ? todayCompleted.count : 0,
+      timeoutCount: timeoutErrands.length,
+      timeoutErrands
+    });
+  } catch (err) {
+    console.error('获取跑腿统计失败:', err);
+    res.json({
+      byStatus: [],
+      statusMap: {},
+      total: 0,
+      totalReward: 0,
+      todayCount: 0,
+      todayCompleted: 0,
+      timeoutCount: 0,
+      timeoutErrands: []
+    });
+  }
+});
+
+app.get('/api/admin/errands/timeout', async (req, res) => {
+  try {
+    const timeoutErrands = await allQuery(`
+      SELECT * FROM errands
+      WHERE status IN ('pending', 'accepted')
+      AND (
+        (status = 'pending' AND datetime(created_at, '+' || timeout_hours || ' hours') < datetime('now'))
+        OR
+        (status = 'accepted' AND datetime(accepted_at, '+' || timeout_hours || ' hours') < datetime('now'))
+      )
+      ORDER BY created_at DESC
+    `);
+
+    res.json(timeoutErrands);
+  } catch (err) {
+    console.error('获取超时任务失败:', err);
+    res.json([]);
+  }
+});
+
 app.get('/api/sse/:userId', (req, res) => {
   const { userId } = req.params;
   
