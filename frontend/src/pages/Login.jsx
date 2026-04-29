@@ -20,7 +20,7 @@ function Login({ onLogin }) {
       const data = await response.json()
 
       if (data.success) {
-        onLogin(data.user)
+        onLogin({ user: data.user, token: data.token })
       } else {
         setMessage(data.message)
       }

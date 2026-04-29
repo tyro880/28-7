@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react'
+import { fetchWithAuth } from '../App'
 
 function Admin({ user }) {
   const [activeSection, setActiveSection] = useState('lostFound')
@@ -162,7 +163,7 @@ function Admin({ user }) {
 
   const fetchErrands = async () => {
     try {
-      const response = await fetch('/api/admin/errands')
+      const response = await fetchWithAuth('/api/admin/errands')
       const data = await response.json()
       setErrands(data)
     } catch (err) {
@@ -172,7 +173,7 @@ function Admin({ user }) {
 
   const fetchErrandStats = async () => {
     try {
-      const response = await fetch('/api/admin/errands/stats')
+      const response = await fetchWithAuth('/api/admin/errands/stats')
       const data = await response.json()
       setErrandStats(data)
     } catch (err) {
@@ -354,7 +355,8 @@ function Admin({ user }) {
       pending: { text: '待接单', class: 'status-pending' },
       accepted: { text: '进行中', class: 'status-processing' },
       completed: { text: '已完成', class: 'status-completed' },
-      cancelled: { text: '已取消', class: 'status-rejected' }
+      cancelled: { text: '已取消', class: 'status-rejected' },
+      timeout: { text: '已超时', class: 'status-rejected' }
     }
     const s = statusMap[status] || { text: status, class: '' }
     return <span className={`status-badge ${s.class}`}>{s.text}</span>

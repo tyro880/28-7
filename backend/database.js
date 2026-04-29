@@ -63,10 +63,13 @@ async function initializeDatabase() {
         username TEXT UNIQUE NOT NULL,
         password TEXT NOT NULL,
         name TEXT NOT NULL,
-        role TEXT NOT NULL DEFAULT 'student'
+        role TEXT NOT NULL DEFAULT 'student',
+        balance REAL NOT NULL DEFAULT 100
       )
     `);
     console.log('users 表已准备就绪');
+
+    await addColumnIfNotExists('users', 'balance REAL NOT NULL DEFAULT 100');
 
     await runQuery(`
       CREATE TABLE IF NOT EXISTS lost_found (

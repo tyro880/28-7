@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, createContext, useContext } from 'react'
 import { BrowserRouter as Router, Routes, Route, Navigate, Link, useNavigate, useLocation } from 'react-router-dom'
 import Login from './pages/Login'
 import LostFound from './pages/LostFound'
@@ -8,24 +8,78 @@ import Errands from './pages/Errands'
 import Admin from './pages/Admin'
 import Maintainer from './pages/Maintainer'
 
+const AuthContext = createContext(null)
+
+export function useAuth() {
+  return useContext(AuthContext)
+}
+
+export async function fetchWithAuth(url, options = {}) {
+  const token = localStorage.getItem('authToken')
+  const headers = {
+    'Content-Type': 'application/json',
+    ...options.headers
+  }
+  
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`
+  }
+
+  const response = await fetch(url, {
+    ...options,
+    headers
+  })
+
+  return response
+}
+
 function App() {
   const [user, setUser] = useState(null)
+  const [authToken, setAuthToken] = useState(null)
 
   useEffect(() => {
     const savedUser = localStorage.getItem('user')
-    if (savedUser) {
+    const savedToken = localStorage.getItem('authToken')
+    if (savedUser && savedToken) {
       setUser(JSON.parse(savedUser))
+      setAuthToken(savedToken)
     }
   }, [])
 
-  const handleLogin = (userData) => {
+  const handleLogin = (loginResult) => {
+    const { user: userData, token } = loginResult
     setUser(userData)
+    setAuthToken(token)
     localStorage.setItem('user', JSON.stringify(userData))
+    localStorage.setItem('authToken', token)
   }
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    const token = localStorage.getItem('authToken')
+    if (token) {
+      try {
+        await fetch('/api/logout', {
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${token}`,
+            'Content-Type': 'application/json'
+          }
+        })
+      } catch (err) {
+        console.log('退出登录 API 调用失败:', err)
+      }
+    }
+    
     setUser(null)
+    setAuthToken(null)
     localStorage.removeItem('user')
+    localStorage.removeItem('authToken')
+  }
+
+  const updateUserBalance = (newBalance) => {
+    const updatedUser = { ...user, balance: newBalance }
+    setUser(updatedUser)
+    localStorage.setItem('user', JSON.stringify(updatedUser))
   }
 
   if (!user) {
@@ -61,6 +115,7 @@ function App() {
 
   return (
     <Router>
+    <AuthContext.Provider value={{ user, authToken, updateUserBalance }}>
       <div>
         <nav className="navbar">
           <div className="navbar-content">
@@ -71,6 +126,11 @@ function App() {
               {renderNavLinks()}
               <div className="user-info">
                 <span>欢迎，{user.name} ({user.role === 'maintainer' ? '维修人员' : user.role === 'admin' ? '管理员' : '学生'})</span>
+                {user.balance !== undefined && (
+                  <span style={{ marginLeft: '1rem', color: '#28a745', fontWeight: 'bold' }}>
+                    💰 余额: ¥{user.balance.toFixed(2)}
+                  </span>
+                )}
                 <button className="logout-btn" onClick={handleLogout}>
                   退出
                 </button>
@@ -102,7 +162,7 @@ function App() {
           </Routes>
         </div>
       </div>
-    </Router>
+    </AuthContext.Provider>
   )
 }
 

@@ -2,12 +2,154 @@ const express = require('express');
 const cors = require('cors');
 const bodyParser = require('body-parser');
 const db = require('./database');
+const crypto = require('crypto');
 
 const app = express();
 const PORT = 3001;
 
 app.use(cors());
 app.use(bodyParser.json());
+
+const sessionStore = new Map();
+
+function generateToken() {
+  return crypto.randomBytes(32).toString('hex');
+}
+
+function createSession(user) {
+  const token = generateToken();
+  sessionStore.set(token, {
+    userId: user.id,
+    username: user.username,
+    name: user.name,
+    role: user.role,
+    createdAt: Date.now()
+  });
+  return token;
+}
+
+function getSession(token) {
+  return sessionStore.get(token);
+}
+
+function destroySession(token) {
+  sessionStore.delete(token);
+}
+
+function authMiddleware(req, res, next) {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return res.status(401).json({ success: false, message: '未登录或登录已过期' });
+  }
+  
+  const token = authHeader.substring(7);
+  const session = getSession(token);
+  
+  if (!session) {
+    return res.status(401).json({ success: false, message: '登录已过期，请重新登录' });
+  }
+  
+  req.user = {
+    id: session.userId,
+    username: session.username,
+    name: session.name,
+    role: session.role
+  };
+  
+  next();
+}
+
+function checkTimeout(errand) {
+  if (errand.status !== 'pending' && errand.status !== 'accepted') {
+    return false;
+  }
+  
+  const now = new Date();
+  let startTime;
+  
+  if (errand.status === 'pending') {
+    startTime = new Date(errand.created_at);
+  } else {
+    startTime = new Date(errand.accepted_at);
+  }
+  
+  const timeoutMs = errand.timeout_hours * 60 * 60 * 1000;
+  const isTimeout = now - startTime > timeoutMs;
+  
+  return isTimeout;
+}
+
+async function updateTimeoutStatus(errandId) {
+  const errand = await getQuery('SELECT * FROM errands WHERE id = ?', [errandId]);
+  if (!errand) return null;
+  
+  if (checkTimeout(errand) && errand.status !== 'timeout') {
+    await runQuery(`
+      UPDATE errands 
+      SET status = 'timeout'
+      WHERE id = ?
+    `, [errandId]);
+    
+    const updatedErrand = await getQuery('SELECT * FROM errands WHERE id = ?', [errandId]);
+    
+    if (errand.publisher_id) {
+      broadcastToUser(errand.publisher_id, {
+        type: 'errand_timeout',
+        errandId: errandId,
+        errand: updatedErrand,
+        message: `您的任务「${errand.title}」已超时`
+      });
+    }
+    
+    if (errand.accepter_id) {
+      broadcastToUser(errand.accepter_id, {
+        type: 'errand_timeout',
+        errandId: errandId,
+        errand: updatedErrand,
+        message: `您接的任务「${errand.title}」已超时`
+      });
+    }
+    
+    return updatedErrand;
+  }
+  
+  return errand;
+}
+
+async function getErrandWithTimeoutCheck(errandId) {
+  let errand = await getQuery('SELECT * FROM errands WHERE id = ?', [errandId]);
+  if (!errand) return null;
+  
+  if (checkTimeout(errand) && errand.status !== 'timeout') {
+    errand = await updateTimeoutStatus(errandId);
+  }
+  
+  return errand;
+}
+
+async function getAllErrandsWithTimeoutCheck(filterStatus = null) {
+  let errands;
+  if (filterStatus) {
+    errands = await allQuery(`
+      SELECT * FROM errands 
+      WHERE status = ?
+      ORDER BY created_at DESC
+    `, [filterStatus]);
+  } else {
+    errands = await allQuery(`
+      SELECT * FROM errands 
+      ORDER BY created_at DESC
+    `);
+  }
+  
+  for (let i = 0; i < errands.length; i++) {
+    if (checkTimeout(errands[i]) && errands[i].status !== 'timeout') {
+      errands[i] = await updateTimeoutStatus(errands[i].id);
+    }
+  }
+  
+  return errands;
+}
 
 const sseClients = new Map();
 const sseClientIdCounter = { value: 0 };
@@ -80,12 +222,56 @@ app.post('/api/login', async (req, res) => {
   try {
     const user = await getQuery('SELECT * FROM users WHERE username = ? AND password = ?', [username, password]);
     if (user) {
-      res.json({ success: true, user: { id: user.id, username: user.username, name: user.name, role: user.role } });
+      const token = createSession(user);
+      res.json({ 
+        success: true, 
+        token: token,
+        user: { 
+          id: user.id, 
+          username: user.username, 
+          name: user.name, 
+          role: user.role,
+          balance: user.balance
+        } 
+      });
     } else {
       res.json({ success: false, message: '用户名或密码错误' });
     }
   } catch (err) {
+    console.error('登录失败:', err);
     res.json({ success: false, message: '登录失败' });
+  }
+});
+
+app.post('/api/logout', authMiddleware, async (req, res) => {
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    const token = authHeader.substring(7);
+    destroySession(token);
+  }
+  res.json({ success: true, message: '已退出登录' });
+});
+
+app.get('/api/user/info', authMiddleware, async (req, res) => {
+  try {
+    const user = await getQuery('SELECT * FROM users WHERE id = ?', [req.user.id]);
+    if (user) {
+      res.json({
+        success: true,
+        user: {
+          id: user.id,
+          username: user.username,
+          name: user.name,
+          role: user.role,
+          balance: user.balance
+        }
+      });
+    } else {
+      res.status(404).json({ success: false, message: '用户不存在' });
+    }
+  } catch (err) {
+    console.error('获取用户信息失败:', err);
+    res.status(500).json({ success: false, message: '获取用户信息失败' });
   }
 });
 
@@ -678,11 +864,23 @@ app.get('/api/repairs/:id/progress', async (req, res) => {
 
 app.get('/api/errands', async (req, res) => {
   try {
-    const errands = await allQuery(`
+    let errands = await allQuery(`
       SELECT * FROM errands 
       WHERE status = 'pending' 
       ORDER BY created_at DESC
     `);
+
+    for (let i = 0; i < errands.length; i++) {
+      if (checkTimeout(errands[i]) && errands[i].status !== 'timeout') {
+        const updated = await updateTimeoutStatus(errands[i].id);
+        if (updated) {
+          errands[i] = updated;
+        }
+      }
+    }
+
+    errands = errands.filter(e => e.status === 'pending');
+
     res.json(errands);
   } catch (err) {
     console.error('获取跑腿列表失败:', err);
@@ -693,10 +891,15 @@ app.get('/api/errands', async (req, res) => {
 app.get('/api/errands/:id', async (req, res) => {
   const { id } = req.params;
   try {
-    const errand = await getQuery('SELECT * FROM errands WHERE id = ?', [id]);
+    let errand = await getQuery('SELECT * FROM errands WHERE id = ?', [id]);
     if (!errand) {
       return res.json({ success: false, message: '任务不存在' });
     }
+
+    if (checkTimeout(errand) && errand.status !== 'timeout') {
+      errand = await updateTimeoutStatus(id);
+    }
+
     res.json(errand);
   } catch (err) {
     console.error('获取任务详情失败:', err);
@@ -704,16 +907,34 @@ app.get('/api/errands/:id', async (req, res) => {
   }
 });
 
-app.post('/api/errands', async (req, res) => {
+app.post('/api/errands', authMiddleware, async (req, res) => {
   const {
     title, description, type, pickUpLocation, deliveryLocation,
-    reward, contact, publisherId, publisherName, timeoutHours
+    reward, contact, timeoutHours
   } = req.body;
 
   try {
+    const currentUserId = req.user.id;
+    const currentUserName = req.user.name;
+
     if (reward < 0) {
       return res.json({ success: false, message: '赏金不能为负数' });
     }
+
+    const publisher = await getQuery('SELECT * FROM users WHERE id = ?', [currentUserId]);
+    if (!publisher) {
+      return res.json({ success: false, message: '用户不存在' });
+    }
+
+    if (publisher.balance < reward) {
+      return res.json({ success: false, message: `余额不足，当前余额: ${publisher.balance} 元，需要: ${reward} 元` });
+    }
+
+    await runQuery(`
+      UPDATE users 
+      SET balance = balance - ?
+      WHERE id = ?
+    `, [reward, currentUserId]);
 
     const result = await runQuery(`
       INSERT INTO errands (
@@ -722,7 +943,7 @@ app.post('/api/errands', async (req, res) => {
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `, [
       title, description, type || 'other', pickUpLocation, deliveryLocation,
-      reward, contact, publisherId, publisherName, timeoutHours || 24
+      reward, contact, currentUserId, currentUserName, timeoutHours || 24
     ]);
 
     const newErrand = await getQuery('SELECT * FROM errands WHERE id = ?', [result.lastID]);
@@ -741,29 +962,45 @@ app.post('/api/errands', async (req, res) => {
       });
     });
 
-    res.json({ success: true, id: result.lastID, errand: newErrand });
+    const updatedPublisher = await getQuery('SELECT * FROM users WHERE id = ?', [currentUserId]);
+
+    res.json({ 
+      success: true, 
+      id: result.lastID, 
+      errand: newErrand,
+      newBalance: updatedPublisher.balance
+    });
   } catch (err) {
     console.error('发布跑腿失败:', err);
     res.json({ success: false, message: '发布失败' });
   }
 });
 
-app.put('/api/errands/:id/accept', async (req, res) => {
+app.put('/api/errands/:id/accept', authMiddleware, async (req, res) => {
   const { id } = req.params;
-  const { accepterId, accepterName } = req.body;
 
   try {
-    const errand = await getQuery('SELECT * FROM errands WHERE id = ?', [id]);
+    const currentUserId = req.user.id;
+    const currentUserName = req.user.name;
+
+    let errand = await getQuery('SELECT * FROM errands WHERE id = ?', [id]);
     
     if (!errand) {
       return res.json({ success: false, message: '任务不存在' });
     }
 
+    if (checkTimeout(errand) && errand.status !== 'timeout') {
+      errand = await updateTimeoutStatus(id);
+    }
+
     if (errand.status !== 'pending') {
+      if (errand.status === 'timeout') {
+        return res.json({ success: false, message: '该任务已超时，无法接单' });
+      }
       return res.json({ success: false, message: '该任务已被接单或已完成' });
     }
 
-    if (errand.publisher_id === parseInt(accepterId)) {
+    if (errand.publisher_id === currentUserId) {
       return res.json({ success: false, message: '不能接自己发布的任务' });
     }
 
@@ -771,7 +1008,7 @@ app.put('/api/errands/:id/accept', async (req, res) => {
       UPDATE errands 
       SET status = 'accepted', accepter_id = ?, accepter_name = ?, accepted_at = datetime('now')
       WHERE id = ?
-    `, [accepterId, accepterName, id]);
+    `, [currentUserId, currentUserName, id]);
 
     const updatedErrand = await getQuery('SELECT * FROM errands WHERE id = ?', [id]);
 
@@ -779,10 +1016,10 @@ app.put('/api/errands/:id/accept', async (req, res) => {
       type: 'errand_accepted',
       errandId: id,
       errand: updatedErrand,
-      message: `您的跑腿任务「${errand.title}」已被 ${accepterName} 接单`
+      message: `您的跑腿任务「${errand.title}」已被 ${currentUserName} 接单`
     });
 
-    broadcastToUser(accepterId, {
+    broadcastToUser(currentUserId, {
       type: 'errand_accepted_self',
       errandId: id,
       errand: updatedErrand,
@@ -790,7 +1027,7 @@ app.put('/api/errands/:id/accept', async (req, res) => {
     });
 
     sseClients.forEach((clients, userId) => {
-      if (userId !== errand.publisher_id && userId !== parseInt(accepterId)) {
+      if (userId !== errand.publisher_id && userId !== currentUserId) {
         clients.forEach((res) => {
           try {
             res.write(`data: ${JSON.stringify({
@@ -812,32 +1049,46 @@ app.put('/api/errands/:id/accept', async (req, res) => {
   }
 });
 
-app.put('/api/errands/:id/cancel', async (req, res) => {
+app.put('/api/errands/:id/cancel', authMiddleware, async (req, res) => {
   const { id } = req.params;
-  const { userId, reason } = req.body;
+  const { reason } = req.body;
 
   try {
-    const errand = await getQuery('SELECT * FROM errands WHERE id = ?', [id]);
+    const currentUserId = req.user.id;
+
+    let errand = await getQuery('SELECT * FROM errands WHERE id = ?', [id]);
     
     if (!errand) {
       return res.json({ success: false, message: '任务不存在' });
+    }
+
+    if (checkTimeout(errand) && errand.status !== 'timeout') {
+      errand = await updateTimeoutStatus(id);
     }
 
     if (errand.status === 'completed' || errand.status === 'cancelled') {
       return res.json({ success: false, message: '该任务已完成或已取消' });
     }
 
-    if (errand.publisher_id !== parseInt(userId) && errand.accepter_id !== parseInt(userId)) {
+    if (errand.publisher_id !== currentUserId && errand.accepter_id !== currentUserId) {
       return res.json({ success: false, message: '您没有权限取消此任务' });
     }
 
-    const isPublisher = errand.publisher_id === parseInt(userId);
+    const isPublisher = errand.publisher_id === currentUserId;
 
     await runQuery(`
       UPDATE errands 
       SET status = 'cancelled', publisher_remark = ?
       WHERE id = ?
     `, [reason || (isPublisher ? '发布者取消任务' : '接单者取消任务'), id]);
+
+    if (isPublisher) {
+      await runQuery(`
+        UPDATE users 
+        SET balance = balance + ?
+        WHERE id = ?
+      `, [errand.reward, errand.publisher_id]);
+    }
 
     const updatedErrand = await getQuery('SELECT * FROM errands WHERE id = ?', [id]);
 
@@ -857,29 +1108,44 @@ app.put('/api/errands/:id/cancel', async (req, res) => {
       });
     }
 
-    res.json({ success: true, errand: updatedErrand });
+    const updatedPublisher = await getQuery('SELECT * FROM users WHERE id = ?', [errand.publisher_id]);
+
+    res.json({ 
+      success: true, 
+      errand: updatedErrand,
+      refunded: isPublisher ? errand.reward : 0,
+      newBalance: isPublisher ? updatedPublisher.balance : null
+    });
   } catch (err) {
     console.error('取消任务失败:', err);
     res.json({ success: false, message: '取消失败' });
   }
 });
 
-app.put('/api/errands/:id/complete', async (req, res) => {
+app.put('/api/errands/:id/complete', authMiddleware, async (req, res) => {
   const { id } = req.params;
-  const { userId } = req.body;
 
   try {
-    const errand = await getQuery('SELECT * FROM errands WHERE id = ?', [id]);
+    const currentUserId = req.user.id;
+
+    let errand = await getQuery('SELECT * FROM errands WHERE id = ?', [id]);
     
     if (!errand) {
       return res.json({ success: false, message: '任务不存在' });
     }
 
+    if (checkTimeout(errand) && errand.status !== 'timeout') {
+      errand = await updateTimeoutStatus(id);
+    }
+
     if (errand.status !== 'accepted') {
+      if (errand.status === 'timeout') {
+        return res.json({ success: false, message: '该任务已超时，无法确认完成' });
+      }
       return res.json({ success: false, message: '只有已接单的任务才能确认完成' });
     }
 
-    if (errand.publisher_id !== parseInt(userId)) {
+    if (errand.publisher_id !== currentUserId) {
       return res.json({ success: false, message: '只有发布者才能确认完成' });
     }
 
@@ -889,14 +1155,26 @@ app.put('/api/errands/:id/complete', async (req, res) => {
       WHERE id = ?
     `, [id]);
 
+    if (errand.accepter_id && errand.reward > 0) {
+      await runQuery(`
+        UPDATE users 
+        SET balance = balance + ?
+        WHERE id = ?
+      `, [errand.reward, errand.accepter_id]);
+    }
+
     const updatedErrand = await getQuery('SELECT * FROM errands WHERE id = ?', [id]);
+    const updatedAccepter = errand.accepter_id 
+      ? await getQuery('SELECT * FROM users WHERE id = ?', [errand.accepter_id])
+      : null;
 
     if (errand.accepter_id) {
       broadcastToUser(errand.accepter_id, {
         type: 'errand_completed',
         errandId: id,
         errand: updatedErrand,
-        message: `您接的任务「${errand.title}」已确认完成，赏金 ${errand.reward} 元已结算`
+        message: `您接的任务「${errand.title}」已确认完成，赏金 ${errand.reward} 元已到账`,
+        newBalance: updatedAccepter ? updatedAccepter.balance : null
       });
     }
 
@@ -907,21 +1185,39 @@ app.put('/api/errands/:id/complete', async (req, res) => {
       message: `任务「${errand.title}」已确认完成`
     });
 
-    res.json({ success: true, errand: updatedErrand, message: '赏金已自动结算' });
+    res.json({ 
+      success: true, 
+      errand: updatedErrand, 
+      message: `赏金 ${errand.reward} 元已自动结算给 ${errand.accepter_name}`,
+      reward: errand.reward,
+      accepterName: errand.accepter_name,
+      accepterNewBalance: updatedAccepter ? updatedAccepter.balance : null
+    });
   } catch (err) {
     console.error('确认完成失败:', err);
     res.json({ success: false, message: '确认完成失败' });
   }
 });
 
-app.get('/api/students/:id/errands/published', async (req, res) => {
-  const { id } = req.params;
+app.get('/api/students/errands/published', authMiddleware, async (req, res) => {
   try {
-    const errands = await allQuery(`
+    const currentUserId = req.user.id;
+    
+    let errands = await allQuery(`
       SELECT * FROM errands 
       WHERE publisher_id = ?
       ORDER BY created_at DESC
-    `, [id]);
+    `, [currentUserId]);
+
+    for (let i = 0; i < errands.length; i++) {
+      if (checkTimeout(errands[i]) && errands[i].status !== 'timeout') {
+        const updated = await updateTimeoutStatus(errands[i].id);
+        if (updated) {
+          errands[i] = updated;
+        }
+      }
+    }
+
     res.json(errands);
   } catch (err) {
     console.error('获取发布的任务失败:', err);
@@ -929,14 +1225,25 @@ app.get('/api/students/:id/errands/published', async (req, res) => {
   }
 });
 
-app.get('/api/students/:id/errands/accepted', async (req, res) => {
-  const { id } = req.params;
+app.get('/api/students/errands/accepted', authMiddleware, async (req, res) => {
   try {
-    const errands = await allQuery(`
+    const currentUserId = req.user.id;
+    
+    let errands = await allQuery(`
       SELECT * FROM errands 
       WHERE accepter_id = ?
       ORDER BY accepted_at DESC
-    `, [id]);
+    `, [currentUserId]);
+
+    for (let i = 0; i < errands.length; i++) {
+      if (checkTimeout(errands[i]) && errands[i].status !== 'timeout') {
+        const updated = await updateTimeoutStatus(errands[i].id);
+        if (updated) {
+          errands[i] = updated;
+        }
+      }
+    }
+
     res.json(errands);
   } catch (err) {
     console.error('获取接的任务失败:', err);
@@ -944,12 +1251,26 @@ app.get('/api/students/:id/errands/accepted', async (req, res) => {
   }
 });
 
-app.get('/api/admin/errands', async (req, res) => {
+app.get('/api/admin/errands', authMiddleware, async (req, res) => {
   try {
-    const errands = await allQuery(`
+    if (req.user.role !== 'admin') {
+      return res.status(403).json({ success: false, message: '无权限访问' });
+    }
+
+    let errands = await allQuery(`
       SELECT * FROM errands 
       ORDER BY created_at DESC
     `);
+
+    for (let i = 0; i < errands.length; i++) {
+      if (checkTimeout(errands[i]) && errands[i].status !== 'timeout') {
+        const updated = await updateTimeoutStatus(errands[i].id);
+        if (updated) {
+          errands[i] = updated;
+        }
+      }
+    }
+
     res.json(errands);
   } catch (err) {
     console.error('获取跑腿列表失败:', err);
@@ -957,8 +1278,32 @@ app.get('/api/admin/errands', async (req, res) => {
   }
 });
 
-app.get('/api/admin/errands/stats', async (req, res) => {
+app.get('/api/admin/errands/stats', authMiddleware, async (req, res) => {
   try {
+    if (req.user.role !== 'admin') {
+      return res.status(403).json({ success: false, message: '无权限访问' });
+    }
+
+    const pendingErrands = await allQuery(`
+      SELECT * FROM errands
+      WHERE status = 'pending'
+    `);
+    for (let errand of pendingErrands) {
+      if (checkTimeout(errand)) {
+        await updateTimeoutStatus(errand.id);
+      }
+    }
+
+    const acceptedErrands = await allQuery(`
+      SELECT * FROM errands
+      WHERE status = 'accepted'
+    `);
+    for (let errand of acceptedErrands) {
+      if (checkTimeout(errand)) {
+        await updateTimeoutStatus(errand.id);
+      }
+    }
+
     const byStatus = await allQuery(`
       SELECT status, COUNT(*) as count
       FROM errands
@@ -987,12 +1332,7 @@ app.get('/api/admin/errands/stats', async (req, res) => {
 
     const timeoutErrands = await allQuery(`
       SELECT * FROM errands
-      WHERE status IN ('pending', 'accepted')
-      AND (
-        (status = 'pending' AND datetime(created_at, '+' || timeout_hours || ' hours') < datetime('now'))
-        OR
-        (status = 'accepted' AND datetime(accepted_at, '+' || timeout_hours || ' hours') < datetime('now'))
-      )
+      WHERE status = 'timeout'
       ORDER BY created_at DESC
     `);
 
@@ -1026,16 +1366,15 @@ app.get('/api/admin/errands/stats', async (req, res) => {
   }
 });
 
-app.get('/api/admin/errands/timeout', async (req, res) => {
+app.get('/api/admin/errands/timeout', authMiddleware, async (req, res) => {
   try {
+    if (req.user.role !== 'admin') {
+      return res.status(403).json({ success: false, message: '无权限访问' });
+    }
+
     const timeoutErrands = await allQuery(`
       SELECT * FROM errands
-      WHERE status IN ('pending', 'accepted')
-      AND (
-        (status = 'pending' AND datetime(created_at, '+' || timeout_hours || ' hours') < datetime('now'))
-        OR
-        (status = 'accepted' AND datetime(accepted_at, '+' || timeout_hours || ' hours') < datetime('now'))
-      )
+      WHERE status = 'timeout'
       ORDER BY created_at DESC
     `);
 

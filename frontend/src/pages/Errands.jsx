@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useCallback } from 'react'
+import { fetchWithAuth, useAuth } from '../App'
 
 function Errands({ user }) {
+  const { updateUserBalance } = useAuth()
   const [activeTab, setActiveTab] = useState('hall')
   const [hallErrands, setHallErrands] = useState([])
   const [myPublished, setMyPublished] = useState([])
@@ -69,10 +71,18 @@ function Errands({ user }) {
         } else if (data.type === 'errand_completed') {
           fetchMyAccepted()
           showToast(data.message)
+          if (data.newBalance !== undefined && updateUserBalance) {
+            updateUserBalance(data.newBalance)
+          }
         } else if (data.type === 'errand_completed_self') {
           fetchMyPublished()
           showToast(data.message)
         } else if (data.type === 'errand_cancelled') {
+          fetchMyPublished()
+          fetchMyAccepted()
+          showToast(data.message)
+        } else if (data.type === 'errand_timeout') {
+          fetchHallErrands()
           fetchMyPublished()
           fetchMyAccepted()
           showToast(data.message)
@@ -87,7 +97,7 @@ function Errands({ user }) {
       setSseConnected(false)
       eventSource.close()
     }
-  }, [user.id])
+  }, [user.id, updateUserBalance])
 
   const showToast = (msg) => {
     setMessage(msg)
@@ -96,7 +106,7 @@ function Errands({ user }) {
 
   const fetchHallErrands = async () => {
     try {
-      const response = await fetch('/api/errands')
+      const response = await fetchWithAuth('/api/errands')
       const data = await response.json()
       setHallErrands(data)
     } catch (err) {
@@ -106,7 +116,7 @@ function Errands({ user }) {
 
   const fetchMyPublished = async () => {
     try {
-      const response = await fetch(`/api/students/${user.id}/errands/published`)
+      const response = await fetchWithAuth('/api/students/errands/published')
       const data = await response.json()
       setMyPublished(data)
     } catch (err) {
@@ -116,7 +126,7 @@ function Errands({ user }) {
 
   const fetchMyAccepted = async () => {
     try {
-      const response = await fetch(`/api/students/${user.id}/errands/accepted`)
+      const response = await fetchWithAuth('/api/students/errands/accepted')
       const data = await response.json()
       setMyAccepted(data)
     } catch (err) {
@@ -129,20 +139,20 @@ function Errands({ user }) {
     setLoading(true)
 
     try {
-      const response = await fetch('/api/errands', {
+      const response = await fetchWithAuth('/api/errands', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ...publishForm,
-          reward: parseFloat(publishForm.reward) || 0,
-          publisherId: user.id,
-          publisherName: user.name
+          reward: parseFloat(publishForm.reward) || 0
         })
       })
       const data = await response.json()
 
       if (data.success) {
-        showToast('发布成功！')
+        showToast(`发布成功！已扣款 ¥${publishForm.reward}`)
+        if (data.newBalance !== undefined && updateUserBalance) {
+          updateUserBalance(data.newBalance)
+        }
         setShowPublishModal(false)
         setPublishForm({
           title: '',
@@ -169,13 +179,8 @@ function Errands({ user }) {
   const handleAccept = async (errand) => {
     if (window.confirm(`确认接单「${errand.title}」？赏金 ${errand.reward} 元`)) {
       try {
-        const response = await fetch(`/api/errands/${errand.id}/accept`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            accepterId: user.id,
-            accepterName: user.name
-          })
+        const response = await fetchWithAuth(`/api/errands/${errand.id}/accept`, {
+          method: 'PUT'
         })
         const data = await response.json()
 
@@ -196,15 +201,13 @@ function Errands({ user }) {
   const handleComplete = async (errand) => {
     if (window.confirm(`确认任务「${errand.title}」已完成？确认后赏金 ${errand.reward} 元将自动结算给接单者。`)) {
       try {
-        const response = await fetch(`/api/errands/${errand.id}/complete`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ userId: user.id })
+        const response = await fetchWithAuth(`/api/errands/${errand.id}/complete`, {
+          method: 'PUT'
         })
         const data = await response.json()
 
         if (data.success) {
-          showToast('确认完成，赏金已结算！')
+          showToast(data.message || '确认完成')
           fetchMyPublished()
           setShowDetailModal(false)
         } else {
@@ -219,15 +222,21 @@ function Errands({ user }) {
   const handleCancel = async (errand, reason) => {
     if (window.confirm('确认取消此任务？')) {
       try {
-        const response = await fetch(`/api/errands/${errand.id}/cancel`, {
+        const response = await fetchWithAuth(`/api/errands/${errand.id}/cancel`, {
           method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ userId: user.id, reason })
+          body: JSON.stringify({ reason })
         })
         const data = await response.json()
 
         if (data.success) {
-          showToast('任务已取消')
+          if (data.refunded && data.refunded > 0) {
+            showToast(`任务已取消，已退款 ¥${data.refunded}`)
+          } else {
+            showToast('任务已取消')
+          }
+          if (data.newBalance !== undefined && updateUserBalance) {
+            updateUserBalance(data.newBalance)
+          }
           fetchHallErrands()
           fetchMyPublished()
           fetchMyAccepted()
@@ -269,7 +278,8 @@ function Errands({ user }) {
       pending: { text: '待接单', class: 'status-pending' },
       accepted: { text: '进行中', class: 'status-processing' },
       completed: { text: '已完成', class: 'status-completed' },
-      cancelled: { text: '已取消', class: 'status-rejected' }
+      cancelled: { text: '已取消', class: 'status-rejected' },
+      timeout: { text: '已超时', class: 'status-rejected' }
     }
     const s = statusMap[status] || { text: status, class: '' }
     return <span className={`status-badge ${s.class}`}>{s.text}</span>
@@ -475,7 +485,7 @@ function Errands({ user }) {
                     min="0"
                     value={publishForm.reward}
                     onChange={(e) => setPublishForm({...publishForm, reward: e.target.value})}
-                    placeholder="愿意支付的酬劳"
+                    placeholder={`愿意支付的酬劳（当前余额: ¥${user.balance !== undefined ? user.balance.toFixed(2) : '--'}）`}
                     required
                   />
                 </div>
@@ -587,6 +597,18 @@ function Errands({ user }) {
                 <div className="form-group">
                   <label>完成时间</label>
                   <div>✅ {new Date(selectedErrand.completed_at).toLocaleString()}</div>
+                </div>
+              )}
+
+              <div className="form-group">
+                <label>超时设置</label>
+                <div>⏱️ {selectedErrand.timeout_hours} 小时</div>
+              </div>
+
+              {selectedErrand.publisher_remark && (
+                <div className="form-group">
+                  <label>备注</label>
+                  <div>{selectedErrand.publisher_remark}</div>
                 </div>
               )}
 
